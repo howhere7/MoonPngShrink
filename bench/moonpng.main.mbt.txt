@@ -1,0 +1,19 @@
+///|
+extern "js" fn read_pixels(path : String) -> Bytes =
+  #| (path) => new Uint8Array(require("node:fs").readFileSync(path))
+
+///|
+extern "js" fn write_png(path : String, bytes : Bytes) -> Unit =
+  #| (path, bytes) => require("node:fs").writeFileSync(path, bytes)
+
+///|
+fn main raise {
+  let args = @env.args()
+  let width = @string.parse_int(args[4]).reinterpret_as_uint()
+  let height = @string.parse_int(args[5]).reinterpret_as_uint()
+  let format : @baseline.PixelFormat = if args[6] == "3" { PixelRgb8 } else { PixelRgba8 }
+  match @baseline.encode(width, height, format, read_pixels(args[2])) {
+    Ok(png) => write_png(args[3], png)
+    Err(error) => abort(error.message())
+  }
+}
