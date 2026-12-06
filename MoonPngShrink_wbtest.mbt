@@ -468,3 +468,46 @@ test "edge/limit dimensions multiplication" {
     max_pixels: 100,
   })
 }
+
+///|
+test "invalid/iCCP compression method" {
+  input_error(
+    fixture_rgb(b"\x00\x01\x02\x03", before=[
+      (b"iCCP", b"profile\x00\x01remaining"),
+    ]),
+    InvalidPng(""),
+  )
+}
+
+///|
+test "invalid/sPLT has no entries" {
+  input_error(
+    fixture_rgb(b"\x00\x01\x02\x03", before=[(b"sPLT", b"swatches\x00\x08")]),
+    InvalidPng(""),
+  )
+}
+
+///|
+test "invalid/text keyword cannot be empty" {
+  input_error(
+    fixture_rgb(b"\x00\x01\x02\x03", before=[(b"tEXt", b"\x00text")]),
+    InvalidPng(""),
+  )
+}
+
+///|
+test "invalid/iTXt missing translated keyword terminator" {
+  input_error(
+    fixture_rgb(b"\x00\x01\x02\x03", before=[
+      (b"iTXt", b"label\x00\x00\x00en\x00unterminated"),
+    ]),
+    InvalidPng(""),
+  )
+}
+
+///|
+test "valid/text may follow image data" {
+  let input = fixture_rgb(b"\x00\x01\x02\x03", after=[(b"tEXt", b"Title\x00x")])
+  let image = decode_png(input, Limits::default(), allow_indexed=false)
+  assert_eq(image.after[0].tag, b"tEXt")
+}

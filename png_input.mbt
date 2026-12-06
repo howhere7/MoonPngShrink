@@ -1,5 +1,5 @@
 ///|
-struct Header {
+priv struct Header {
   width : Int32
   height : Int32
   color : Int32
@@ -9,14 +9,14 @@ struct Header {
 }
 
 ///|
-struct Chunk {
+priv struct Chunk {
   tag : Bytes
   payload : BytesView
   raw : BytesView
 }
 
 ///|
-struct Decoded {
+priv struct Decoded {
   header : Header
   rows : FixedArray[Byte]
   palette : BytesView
@@ -119,6 +119,71 @@ fn read_chunk(input : Bytes, offset : Int32) -> (Chunk, Int32) raise PngError {
 }
 
 ///|
+fn separator(data : BytesView, start : Int32) -> Int32 {
+  for i in start..<data.length() {
+    if data[i] == 0 {
+      return i
+    }
+  }
+  data.length()
+}
+
+///|
+fn check_keyword(data : BytesView) -> Int32 raise PngError {
+  let end = separator(data[:data.length().min(80)], 0)
+  if end == 0 || end >= 80 || end == data.length() {
+    raise InvalidPng("missing or oversized PNG keyword")
+  }
+  let mut space = true
+  for i in 0..<end {
+    let code = data[i].to_int()
+    if code < 32 || (code > 126 && code < 161) || (code == 32 && space) {
+      raise InvalidPng("invalid PNG keyword")
+    }
+    space = code == 32
+  }
+  if space {
+    raise InvalidPng("PNG keyword ends in a space")
+  }
+  end
+}
+
+///|
+fn check_text_layout(chunk : Chunk) -> Unit raise PngError {
+  let payload = chunk.payload
+  let body = check_keyword(payload) + 1
+  let size = payload.length()
+  let valid = match chunk.tag {
+    b"tEXt" => separator(payload, body) == size
+    b"zTXt" | b"iCCP" => body + 7 <= size && payload[body] == 0
+    b"iTXt" =>
+      if body + 4 > size ||
+        payload[body] > 1 ||
+        (payload[body] == 1 && payload[body + 1] != 0) {
+        false
+      } else {
+        let language_end = separator(payload, body + 2)
+        let title_end = separator(payload, language_end + 1)
+        title_end < size && (payload[body] == 0 || title_end + 7 <= size)
+      }
+    _ =>
+      if body == size {
+        false
+      } else {
+        let depth = payload[body].to_int()
+        let entry_size = if depth == 8 { 6 } else { 10 }
+        let remaining = size - body - 1
+        (depth == 8 || depth == 16) &&
+        remaining > 0 &&
+        remaining % entry_size == 0
+      }
+  }
+  if !valid {
+    raise InvalidPng("invalid PNG text, profile or suggested palette layout")
+  }
+}
+
+///|
 fn check_metadata(
   chunk : Chunk,
   header : Header,
@@ -150,7 +215,10 @@ fn check_metadata(
   let known = match tag {
     b"cHRM" => size == 32
     b"gAMA" => size == 4 && uint_at(chunk.payload, 0) != 0
-    b"iCCP" => size >= 4
+    b"iCCP" => {
+      check_text_layout(chunk)
+      true
+    }
     b"sBIT" =>
       size == (if header.color == 3 { 3 } else { header.bpp }) &&
       chunk.payload.iter().all(fn(v) { v >= 1 && v <= 8 })
@@ -170,7 +238,10 @@ fn check_metadata(
     b"hIST" => palette_size > 0 && size == palette_size * 2
     b"pHYs" => size == 9 && chunk.payload[8] <= 1
     b"tIME" => size == 7
-    b"sPLT" | b"tEXt" | b"zTXt" | b"iTXt" => return true
+    b"sPLT" | b"tEXt" | b"zTXt" | b"iTXt" => {
+      check_text_layout(chunk)
+      return true
+    }
     _ => return false
   }
   if !known {

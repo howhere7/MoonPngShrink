@@ -19,12 +19,6 @@ pub fn PngError::code(Self) -> String
 pub fn PngError::detail(Self) -> String
 
 // Types and methods
-type Chunk
-
-type Decoded
-
-type Header
-
 #derive(Eq, @debug.Debug)
 pub(all) struct Limits {
   max_input_bytes : Int32
