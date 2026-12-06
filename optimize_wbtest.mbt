@@ -59,6 +59,86 @@ fn assert_exact(input : Bytes, output : Bytes) -> Unit raise {
 }
 
 ///|
+test "valid/precise palette preserves hidden RGB and distinct alpha" {
+  let input = fixture_rgba(253, 8, fn(x, _, c) {
+    if c == 3 {
+      (x % 3 * 100).to_byte()
+    } else if x % 4 == 0 {
+      7
+    } else {
+      18
+    }
+  })
+  let result = optimize_png(input, Options::default())
+  assert_exact(input, result.bytes)
+  assert_true(result.report.output_bytes < input.length())
+  assert_true(
+    result.report.candidates.iter().any(fn(c) { c.representation == Indexed }),
+  )
+}
+
+///|
+test "edge/zero candidates returns the exact original and marks budget" {
+  let input = palette_fixture(3)
+  let result = optimize_png(input, { ..Options::default(), max_candidates: 0, })
+  assert_eq(result.bytes, input)
+  assert_eq(result.report.reason, BudgetExhausted)
+  assert_true(result.report.search_incomplete)
+}
+
+///|
+test "edge/first accepted candidate survives budget exhaustion" {
+  let result = optimize_png(palette_fixture(3), {
+    ..Options::default(),
+    max_candidates: 1,
+  })
+  assert_eq(result.report.status, Optimized)
+  assert_true(result.report.search_incomplete)
+  assert_eq(result.report.candidates.length(), 1)
+}
+
+///|
+test "edge/zero work does not generate a candidate" {
+  let input = palette_fixture(1)
+  let result = optimize_png(input, { ..Options::default(), max_work: 0L, })
+  assert_eq(result.report.reason, BudgetExhausted)
+  assert_eq(result.report.candidates.length(), 0)
+  assert_eq(result.bytes, input)
+}
+
+///|
+test "edge/unknown unsafe forces byte-identical fallback" {
+  let input = fixture_rgba(64, 16, fn(_, _, _) { 255 }, metadata=[
+    (b"vpAG", b"opaque"),
+  ])
+  let result = optimize_png(input, Options::default())
+  assert_eq(result.report.reason, MetadataPolicy)
+  assert_eq(result.bytes, input)
+}
+
+///|
+test "valid/source palette dependency locks representation" {
+  let input = fixture_rgba(64, 16, fn(_, _, _) { 255 }, metadata=[
+    (b"bKGD", b"\x00\xff\x00\xff\x00\xff"),
+  ])
+  let result = optimize_png(input, Options::default())
+  assert_eq(result.report.status, Optimized)
+  assert_false(
+    result.report.candidates.iter().any(fn(c) { c.representation == Indexed }),
+  )
+  assert_exact(input, result.bytes)
+}
+
+///|
+test "valid/png candidate order and results are deterministic" {
+  let input = palette_fixture(17)
+  let a = optimize_png(input, Options::default())
+  let b = optimize_png(input, Options::default())
+  assert_eq(a.bytes, b.bytes)
+  assert_eq(a.report, b.report)
+}
+
+///|
 fn assert_depth(colors : Int32, depth : Int32) -> Unit raise {
   let source = decode_png(
     palette_fixture(colors),
@@ -119,6 +199,15 @@ test "edge/257 RGBA values skip palette" {
     allow_indexed=false,
   )
   assert_true(exact_palette(image) is None)
+}
+
+///|
+test "edge/palette fallback does not stop the source search" {
+  let result = optimize_png(palette_fixture(257), Options::default())
+  assert_eq(result.report.status, Optimized)
+  assert_true(
+    result.report.candidates.iter().all(fn(c) { c.representation == Source }),
+  )
 }
 
 ///|
@@ -229,4 +318,23 @@ test "edge/invalid layout references a missing palette entry" {
     e => Err(e)
   }
   assert_true(result is Err(InvalidPng(_)))
+}
+
+///|
+test "edge/tiny already compact PNG falls back" {
+  let input = fixture_rgb(b"\x00\x01\x02\x03")
+  let result = optimize_png(input, Options::default())
+  assert_eq(result.report.reason, NoSavings)
+  assert_eq(result.bytes, input)
+  assert_true(result.report.chosen is None)
+}
+
+///|
+test "edge/invalid DEFLATE level is reported before search" {
+  let result : Result[Outcome, PngError] = Ok(
+    optimize_png(b"", { ..Options::default(), levels: [10], }),
+  ) catch {
+    e => Err(e)
+  }
+  assert_true(result is Err(InvalidOptions(_)))
 }

@@ -7,6 +7,7 @@ import {
 }
 
 // Values
+pub fn optimize_png(Bytes, Options) -> Outcome raise PngError
 
 // Errors
 #derive(Eq, @debug.Debug)
@@ -20,6 +21,16 @@ pub fn PngError::code(Self) -> String
 pub fn PngError::detail(Self) -> String
 
 // Types and methods
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub struct Candidate {
+  representation : Representation
+  depth : Int32
+  filter : Filter
+  level : Int32
+  bytes : Int32
+  verified : Bool
+}
+
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) enum Filter {
   Adaptive
@@ -38,6 +49,54 @@ pub(all) struct Limits {
   max_chunks : Int32
 }
 pub fn Limits::default() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Options {
+  limits : Limits
+  max_candidates : Int32
+  max_work : Int64
+  levels : Array[Int32]
+  allow_palette : Bool
+}
+pub fn Options::default() -> Self
+
+pub struct Outcome {
+  bytes : Bytes
+  report : Report
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum Reason {
+  Smaller
+  NoSavings
+  BudgetExhausted
+  MetadataPolicy
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub struct Report {
+  schema_version : Int32
+  status : Status
+  reason : Reason
+  input_bytes : Int32
+  output_bytes : Int32
+  search_incomplete : Bool
+  work_used : Int64
+  chosen : Candidate?
+  candidates : Array[Candidate]
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum Representation {
+  Source
+  Indexed
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum Status {
+  Optimized
+  Unchanged
+}
 
 // Type aliases
 
