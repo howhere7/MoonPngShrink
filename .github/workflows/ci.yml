@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MOONBIT_VERSION: 0.10.20+65efd5b93
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.14.0'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned MoonBit
+        run: |
+          curl -fsSL --retry 3 https://cli.moonbitlang.com/install/unix.sh | bash -s -- "$MOONBIT_VERSION"
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - name: Check and test both targets
+        run: |
+          moon version --all
+          moon fmt --check
+          moon check --warn-list +73 --target native
+          moon check --warn-list +73 --target js
+          moon test --target native
+          moon test --target js
+          moon info --target native
+          git diff --exit-code -- pkg.generated.mbti cmd/main/pkg.generated.mbti
+      - name: Verify native CLI and local package consumption
+        run: |
+          python -m pip install -r bench/requirements.txt
+          moon build --target native --release cmd/main
+          python bench/smoke.py _build/native/release/build/cmd/main/main
+          moon package
+          python bench/consumer.py _build/publish/howhere7-moonpngshrink-0.1.0.zip
+
+  corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.14.0'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned MoonBit
+        run: |
+          curl -fsSL --retry 3 https://cli.moonbitlang.com/install/unix.sh | bash -s -- "$MOONBIT_VERSION"
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - name: Compare the frozen corpus
+        run: |
+          python -m pip install -r bench/requirements.txt
+          mkdir -p .acceptance
+          moon version --all > .acceptance/toolchain.txt
+          bash bench/references.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: png-corpus-results
+          path: |
+            .acceptance/effect.json
+            .acceptance/toolchain.txt
+            bench/corpus.json
+            bench/requirements.txt
