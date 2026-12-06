@@ -40,7 +40,7 @@ jobs:
         run: |
           python -m pip install -r bench/requirements.txt
           moon build --target native --release cmd/main
-          python bench/smoke.py _build/native/release/build/cmd/main/main
+          python bench/smoke.py _build/native/release/build/cmd/main/main.exe
           moon package
           python bench/consumer.py _build/publish/howhere7-moonpngshrink-0.1.0.zip
 
