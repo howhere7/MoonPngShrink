@@ -1,11 +1,38 @@
 // Generated using `moon info`, DON'T EDIT IT
 package "howhere7/moonpngshrink"
 
+import {
+  "moonbitlang/core/debug",
+}
+
 // Values
 
 // Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror PngError {
+  InvalidPng(String)
+  UnsupportedPng(String)
+  ResourceLimit(String)
+  InvalidOptions(String)
+}
+pub fn PngError::code(Self) -> String
+pub fn PngError::detail(Self) -> String
 
 // Types and methods
+type Chunk
+
+type Decoded
+
+type Header
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Limits {
+  max_input_bytes : Int32
+  max_pixels : Int32
+  max_inflated_bytes : Int32
+  max_chunks : Int32
+}
+pub fn Limits::default() -> Self
 
 // Type aliases
 

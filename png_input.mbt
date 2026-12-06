@@ -1,0 +1,369 @@
+///|
+struct Header {
+  width : Int32
+  height : Int32
+  color : Int32
+  depth : Int32
+  stride : Int32
+  bpp : Int32
+}
+
+///|
+struct Chunk {
+  tag : Bytes
+  payload : BytesView
+  raw : BytesView
+}
+
+///|
+struct Decoded {
+  header : Header
+  rows : FixedArray[Byte]
+  palette : BytesView
+  transparency : BytesView
+  before : Array[Chunk]
+  after : Array[Chunk]
+  blocks_rewrite : Bool
+}
+
+///|
+fn read_header(
+  data : BytesView,
+  limits : Limits,
+  allow_indexed~ : Bool,
+) -> Header raise PngError {
+  if data.length() != 13 {
+    raise InvalidPng("IHDR must contain 13 bytes")
+  }
+  let width = uint_at(data, 0).reinterpret_as_int()
+  let height = uint_at(data, 4).reinterpret_as_int()
+  if width <= 0 || height <= 0 {
+    raise InvalidPng("dimensions must be between 1 and 2^31-1")
+  }
+  let depth = data[8].to_int()
+  let color = data[9].to_int()
+  let valid_depth = match color {
+    0 => depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16
+    2 | 4 | 6 => depth == 8 || depth == 16
+    3 => depth == 1 || depth == 2 || depth == 4 || depth == 8
+    _ => false
+  }
+  if !valid_depth || data[10] != 0 || data[11] != 0 || data[12] > 1 {
+    raise InvalidPng("invalid PNG color type, depth, or method")
+  }
+  if data[12] == 1 {
+    raise UnsupportedPng("Adam7 interlace")
+  }
+  let bpp = match color {
+    2 if depth == 8 => 3
+    6 if depth == 8 => 4
+    3 if allow_indexed => 1
+    _ => raise UnsupportedPng("input must be 8-bit RGB or RGBA")
+  }
+  if width.to_int64() * height.to_int64() > limits.max_pixels.to_int64() {
+    raise ResourceLimit("pixel count")
+  }
+  let stride = if color == 3 {
+    (width.to_int64() * depth.to_int64() + 7L) / 8L
+  } else {
+    width.to_int64() * bpp.to_int64()
+  }
+  if (stride + 1L) * height.to_int64() > limits.max_inflated_bytes.to_int64() {
+    raise ResourceLimit("inflated scanline size")
+  }
+  { width, height, color, depth, stride: stride.to_int(), bpp, }
+}
+
+///|
+fn check_limits(limits : Limits) -> Unit raise PngError {
+  if limits.max_input_bytes <= 0 ||
+    limits.max_input_bytes > 128 * 1024 * 1024 ||
+    limits.max_pixels <= 0 ||
+    limits.max_pixels > 32 * 1024 * 1024 ||
+    limits.max_inflated_bytes <= 0 ||
+    limits.max_inflated_bytes > 160 * 1024 * 1024 ||
+    limits.max_chunks < 3 ||
+    limits.max_chunks > 65536 {
+    raise InvalidOptions("input limits outside supported range")
+  }
+}
+
+///|
+fn read_chunk(input : Bytes, offset : Int32) -> (Chunk, Int32) raise PngError {
+  let available = input.length() - offset - 12
+  if available < 0 {
+    raise InvalidPng("truncated chunk envelope")
+  }
+  let length = uint_at(input[:], offset).reinterpret_as_int()
+  if length < 0 || length > available {
+    raise InvalidPng("chunk exceeds input")
+  }
+  let tag_start = offset + 4
+  let payload_start = offset + 8
+  let crc_start = payload_start + length
+  let tag = input[tag_start:payload_start].to_owned()
+  for b in tag {
+    let ch = b.to_int()
+    if !((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)) {
+      raise InvalidPng("non-letter PNG chunk name")
+    }
+  }
+  if png_crc(input[tag_start:crc_start]) != uint_at(input[:], crc_start) {
+    raise InvalidPng("chunk CRC mismatch")
+  }
+  let next = crc_start + 4
+  (
+    { tag, payload: input[payload_start:crc_start], raw: input[offset:next], },
+    next,
+  )
+}
+
+///|
+fn check_metadata(
+  chunk : Chunk,
+  header : Header,
+  after_idat : Bool,
+  palette_size : Int32,
+  seen : Map[Bytes, Unit],
+) -> Bool raise PngError {
+  let tag = chunk.tag
+  let size = chunk.payload.length()
+  let before_palette = match tag {
+    b"cHRM"
+    | b"gAMA"
+    | b"iCCP"
+    | b"sBIT"
+    | b"sRGB"
+    | b"cICP"
+    | b"mDCV"
+    | b"cLLI" => true
+    _ => false
+  }
+  let before_idat = before_palette ||
+    tag == b"bKGD" ||
+    tag == b"hIST" ||
+    tag == b"pHYs" ||
+    tag == b"sPLT"
+  if (before_idat && after_idat) || (before_palette && palette_size > 0) {
+    raise InvalidPng("metadata chunk out of order")
+  }
+  let known = match tag {
+    b"cHRM" => size == 32
+    b"gAMA" => size == 4 && uint_at(chunk.payload, 0) != 0
+    b"iCCP" => size >= 4
+    b"sBIT" =>
+      size == (if header.color == 3 { 3 } else { header.bpp }) &&
+      chunk.payload.iter().all(fn(v) { v >= 1 && v <= 8 })
+    b"sRGB" => size == 1 && chunk.payload[0] <= 3
+    b"cICP" => size == 4 && chunk.payload[2] == 0 && chunk.payload[3] <= 1
+    b"mDCV" => size == 24
+    b"cLLI" => size == 8
+    b"bKGD" =>
+      if header.color == 3 {
+        size == 1 && chunk.payload[0].to_int() < palette_size
+      } else {
+        size == 6 &&
+        chunk.payload[0] == 0 &&
+        chunk.payload[2] == 0 &&
+        chunk.payload[4] == 0
+      }
+    b"hIST" => palette_size > 0 && size == palette_size * 2
+    b"pHYs" => size == 9 && chunk.payload[8] <= 1
+    b"tIME" => size == 7
+    b"sPLT" | b"tEXt" | b"zTXt" | b"iTXt" => return true
+    _ => return false
+  }
+  if !known {
+    raise InvalidPng("invalid metadata chunk payload")
+  }
+  if seen.contains(tag) {
+    raise InvalidPng("duplicate metadata chunk")
+  }
+  seen[tag] = ()
+  true
+}
+
+///|
+fn decode_png(
+  input : Bytes,
+  limits : Limits,
+  allow_indexed~ : Bool,
+) -> Decoded raise PngError {
+  check_limits(limits)
+  if input.length() > limits.max_input_bytes {
+    raise ResourceLimit("input byte size")
+  }
+  if input.length() < 8 || !input[:8].equal_to_bytes(png_signature) {
+    raise InvalidPng("invalid PNG signature")
+  }
+  let (first, start) = read_chunk(input, 8)
+  if first.tag != b"IHDR" {
+    raise InvalidPng("IHDR must be first")
+  }
+  let header = read_header(first.payload, limits, allow_indexed~)
+  let before = []
+  let after = []
+  let seen : Map[Bytes, Unit] = Map([])
+  let idat = @buffer.Buffer()
+  let mut palette = b""[:]
+  let mut transparency = b""[:]
+  let mut started = false
+  let mut ended = false
+  let mut finished = false
+  let mut blocks_rewrite = false
+  let mut count = 1
+  let mut offset = start
+  while offset < input.length() {
+    if count == limits.max_chunks {
+      raise ResourceLimit("chunk count")
+    }
+    let (chunk, next) = read_chunk(input, offset)
+    offset = next
+    count += 1
+    if started && chunk.tag != b"IDAT" {
+      ended = true
+    }
+    match chunk.tag {
+      b"IHDR" => raise InvalidPng("duplicate IHDR")
+      b"IEND" => {
+        if !started || chunk.payload.length() != 0 || offset != input.length() {
+          raise InvalidPng("invalid IEND or trailing bytes")
+        }
+        finished = true
+        break
+      }
+      b"IDAT" => {
+        if ended || (header.color == 3 && palette.length() == 0) {
+          raise InvalidPng("IDAT order or missing PLTE")
+        }
+        started = true
+        idat.write_bytesview(chunk.payload)
+        continue
+      }
+      b"PLTE" => {
+        let size = chunk.payload.length()
+        if started ||
+          palette.length() > 0 ||
+          transparency.length() > 0 ||
+          seen.contains(b"bKGD") ||
+          size == 0 ||
+          size > 768 ||
+          size % 3 != 0 ||
+          (header.color == 3 && size / 3 > 1 << header.depth) {
+          raise InvalidPng("invalid PLTE")
+        }
+        palette = chunk.payload
+      }
+      b"tRNS" => {
+        let size = chunk.payload.length()
+        let valid = match header.color {
+          2 =>
+            size == 6 &&
+            chunk.payload[0] == 0 &&
+            chunk.payload[2] == 0 &&
+            chunk.payload[4] == 0
+          3 => size > 0 && size <= palette.length() / 3
+          _ => false
+        }
+        if started || transparency.length() > 0 || !valid {
+          raise InvalidPng("invalid tRNS")
+        }
+        transparency = chunk.payload
+      }
+      b"acTL" | b"fcTL" | b"fdAT" => raise UnsupportedPng("animated PNG")
+      tag => {
+        if (tag[0].to_int() & 32) == 0 {
+          raise UnsupportedPng("unknown critical chunk")
+        }
+        let known = check_metadata(
+          chunk,
+          header,
+          started,
+          palette.length() / 3,
+          seen,
+        )
+        if !known && (tag[3].to_int() & 32) == 0 {
+          blocks_rewrite = true
+        }
+      }
+    }
+    if started {
+      after.push(chunk)
+    } else {
+      before.push(chunk)
+    }
+  }
+  if !finished {
+    raise InvalidPng("missing IEND")
+  }
+  let scanline_size = (header.stride + 1) * header.height
+  let compressed = idat.to_bytes()
+  if compressed.length() < 2 || (compressed[1].to_int() & 32) != 0 {
+    raise InvalidPng("invalid PNG zlib header or preset dictionary")
+  }
+  let filtered = @zlib.decompress(compressed[:], max_output=scanline_size) catch {
+    _ => raise InvalidPng("invalid, truncated or oversized PNG zlib stream")
+  }
+  if filtered.length() != scanline_size {
+    raise InvalidPng("inflated scanline size differs from IHDR")
+  }
+  let rows = unfilter(filtered, header)
+  let image = {
+    header,
+    rows,
+    palette,
+    transparency,
+    before,
+    after,
+    blocks_rewrite,
+  }
+  if header.color == 3 {
+    for y = 0; y < header.height; y = y + 1 {
+      for x = 0; x < header.width; x = x + 1 {
+        if image.index_at(x, y) >= palette.length() / 3 {
+          raise InvalidPng("pixel refers to an absent palette entry")
+        }
+      }
+    }
+  }
+  image
+}
+
+///|
+fn Decoded::index_at(self : Decoded, x : Int32, y : Int32) -> Int32 {
+  let bit = x * self.header.depth
+  let sample = self.rows[y * self.header.stride + bit / 8].to_int()
+  (sample >> (8 - self.header.depth - bit % 8)) & ((1 << self.header.depth) - 1)
+}
+
+///|
+fn Decoded::rgba(self : Decoded, x : Int32, y : Int32) -> UInt32 {
+  if self.header.color == 3 {
+    let idx = self.index_at(x, y)
+    let alpha = if idx < self.transparency.length() {
+      self.transparency[idx].to_uint()
+    } else {
+      255U
+    }
+    let p = idx * 3
+    return (self.palette[p].to_uint() << 24) |
+      (self.palette[p + 1].to_uint() << 16) |
+      (self.palette[p + 2].to_uint() << 8) |
+      alpha
+  }
+  let p = y * self.header.stride + x * self.header.bpp
+  let r = self.rows[p]
+  let g = self.rows[p + 1]
+  let b = self.rows[p + 2]
+  let alpha = if self.header.color == 6 {
+    self.rows[p + 3].to_uint()
+  } else if self.transparency.length() != 0 &&
+    r == self.transparency[1] &&
+    g == self.transparency[3] &&
+    b == self.transparency[5] {
+    0U
+  } else {
+    255U
+  }
+  (r.to_uint() << 24) | (g.to_uint() << 16) | (b.to_uint() << 8) | alpha
+}
