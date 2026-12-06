@@ -3,6 +3,7 @@ package "howhere7/moonpngshrink"
 
 import {
   "moonbitlang/core/debug",
+  "moonbitlang/core/json",
 }
 
 // Values
@@ -19,6 +20,16 @@ pub fn PngError::code(Self) -> String
 pub fn PngError::detail(Self) -> String
 
 // Types and methods
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum Filter {
+  Adaptive
+  NoneFilter
+  Sub
+  Up
+  Average
+  Paeth
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct Limits {
   max_input_bytes : Int32

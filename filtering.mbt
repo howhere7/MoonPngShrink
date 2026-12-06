@@ -61,3 +61,77 @@ fn unfilter(data : Bytes, header : Header) -> FixedArray[Byte] raise PngError {
   }
   rows
 }
+
+///|
+fn encode_filter(
+  kind : Int32,
+  rows : FixedArray[Byte],
+  row : Int32,
+  stride : Int32,
+  bpp : Int32,
+  destination : FixedArray[Byte],
+  offset : Int32,
+) -> Int64 {
+  let mut score = 0L
+  let row_start = row * stride
+  for x in 0..<stride {
+    let p = row_start + x
+    let raw = rows[p].to_int()
+    let left = if x >= bpp { rows[p - bpp].to_int() } else { 0 }
+    let above = if row > 0 { rows[p - stride].to_int() } else { 0 }
+    let diagonal = if row > 0 && x >= bpp {
+      rows[p - stride - bpp].to_int()
+    } else {
+      0
+    }
+    let residual = (raw - predictor(kind, left, above, diagonal)) & 255
+    destination[offset + x] = residual.to_byte()
+    score += (if residual < 128 { residual } else { 256 - residual }).to_int64()
+  }
+  score
+}
+
+///|
+fn filter_rows(encoding : Encoding, height : Int32, filter : Filter) -> Bytes {
+  let { stride, bpp, rows, .. } = encoding
+  let out = FixedArray::make((stride + 1) * height, b'\x00')
+  let trial = FixedArray::make(
+    if filter == Adaptive {
+      stride
+    } else {
+      0
+    },
+    b'\x00',
+  )
+  for y in 0..<height {
+    let offset = y * (stride + 1)
+    match filter {
+      Adaptive => {
+        let mut best = 0
+        let mut score = encode_filter(0, rows, y, stride, bpp, out, offset + 1)
+        for kind in 1..<5 {
+          let current = encode_filter(kind, rows, y, stride, bpp, trial, 0)
+          if current < score {
+            trial.blit_to(out, len=stride, dst_offset=offset + 1)
+            score = current
+            best = kind
+          }
+        }
+        out[offset] = best.to_byte()
+      }
+      fixed => {
+        let kind = match fixed {
+          NoneFilter => 0
+          Sub => 1
+          Up => 2
+          Average => 3
+          Paeth => 4
+          Adaptive => 0
+        }
+        out[offset] = kind.to_byte()
+        ignore(encode_filter(kind, rows, y, stride, bpp, out, offset + 1))
+      }
+    }
+  }
+  Bytes::makei(out.length(), fn(i) { out[i] })
+}

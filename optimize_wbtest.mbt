@@ -45,6 +45,20 @@ fn palette_fixture(colors : Int32) -> Bytes {
 }
 
 ///|
+fn assert_exact(input : Bytes, output : Bytes) -> Unit raise {
+  let limits = Limits::default()
+  let a = decode_png(input, limits, allow_indexed=false)
+  let b = decode_png(output, limits, allow_indexed=true)
+  assert_eq(a.header.width, b.header.width)
+  assert_eq(a.header.height, b.header.height)
+  for y in 0..<a.header.height {
+    for x in 0..<a.header.width {
+      assert_eq(a.rgba(x, y), b.rgba(x, y))
+    }
+  }
+}
+
+///|
 fn assert_depth(colors : Int32, depth : Int32) -> Unit raise {
   let source = decode_png(
     palette_fixture(colors),
@@ -105,6 +119,84 @@ test "edge/257 RGBA values skip palette" {
     allow_indexed=false,
   )
   assert_true(exact_palette(image) is None)
+}
+
+///|
+fn assert_filter_roundtrip(filter : Filter, indexed : Bool) -> Unit raise {
+  let input = palette_fixture(5)
+  let original = decode_png(input, Limits::default(), allow_indexed=false)
+  let encoding = if indexed {
+    exact_palette(original).unwrap()
+  } else {
+    source_encoding(original)
+  }
+  let filtered = filter_rows(encoding, original.header.height, filter)
+  let compressed = @zlib.compress(filtered[:])
+  let size = candidate_size(original, encoding, compressed.length())
+  let bytes = assemble(original, encoding, compressed, size)
+  assert_eq(size, bytes.length())
+  assert_true(candidate_matches(original, bytes, encoding, Limits::default()))
+  assert_exact(input, bytes)
+}
+
+///|
+test "valid/source filter none roundtrip" {
+  assert_filter_roundtrip(NoneFilter, false)
+}
+
+///|
+test "valid/source filter sub roundtrip" {
+  assert_filter_roundtrip(Sub, false)
+}
+
+///|
+test "valid/source filter up roundtrip" {
+  assert_filter_roundtrip(Up, false)
+}
+
+///|
+test "valid/source filter average roundtrip" {
+  assert_filter_roundtrip(Average, false)
+}
+
+///|
+test "valid/source filter paeth roundtrip" {
+  assert_filter_roundtrip(Paeth, false)
+}
+
+///|
+test "valid/source adaptive filter roundtrip" {
+  assert_filter_roundtrip(Adaptive, false)
+}
+
+///|
+test "valid/packed palette filter none roundtrip" {
+  assert_filter_roundtrip(NoneFilter, true)
+}
+
+///|
+test "valid/packed palette filter sub roundtrip" {
+  assert_filter_roundtrip(Sub, true)
+}
+
+///|
+test "valid/packed palette filter up roundtrip" {
+  assert_filter_roundtrip(Up, true)
+}
+
+///|
+test "valid/packed palette filter average roundtrip" {
+  assert_filter_roundtrip(Average, true)
+}
+
+///|
+test "valid/packed palette filter paeth roundtrip" {
+  assert_filter_roundtrip(Paeth, true)
+}
+
+///|
+test "valid/packed palette adaptive filter roundtrip" {
+  assert_filter_roundtrip(Adaptive, true)
 }
 
 ///|
