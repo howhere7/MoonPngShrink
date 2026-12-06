@@ -1,0 +1,11 @@
+.DS_Store
+_build/
+target/
+target
+.mooncakes/
+.moonagent/
+.acceptance/
+__pycache__/
+/goal.md
+/AGENTS.md
+/.github/workflows/copilot-setup-steps.yml
