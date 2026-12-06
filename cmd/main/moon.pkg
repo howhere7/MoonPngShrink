@@ -1,0 +1,15 @@
+import {
+  "howhere7/moonpngshrink" @shrink,
+  "moonbitlang/core/env",
+  "moonbitlang/core/string",
+  "moonbitlang/core/json",
+  "moonbitlang/core/encoding/utf8",
+}
+
+supported_targets = "native"
+
+pkgtype(kind: "executable")
+
+options(
+  "native-stub": [ "files.c" ],
+)
