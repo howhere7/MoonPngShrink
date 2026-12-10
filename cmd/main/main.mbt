@@ -7,17 +7,39 @@ extern "C" fn read_input(path : Bytes, limit : Int32) -> Bytes = "shrink_read_in
 extern "C" fn commit_output(path : Bytes, data : Bytes) -> Int32 = "shrink_commit_output"
 
 ///|
+#borrow(path)
+extern "C" fn list_pngs(path : Bytes) -> Bytes = "shrink_list_pngs"
+
+///|
+#borrow(path)
+extern "C" fn ensure_dir(path : Bytes) -> Int32 = "shrink_ensure_dir"
+
+///|
+#borrow(a, b)
+extern "C" fn is_same_or_nested(a : Bytes, b : Bytes) -> Int32 = "shrink_is_same_or_nested"
+
+///|
 extern "C" fn monotonic_ms() -> UInt64 = "shrink_monotonic_ms"
 
 ///|
-const HELP = "Usage: moonpngshrink [--max-candidates N] [--max-work N] [--no-palette] [--] INPUT.png OUTPUT.png"
+const HELP = "Usage: moonpngshrink [--batch] [--preset fast|default|deep] [--max-candidates N] [--max-work N] [--no-palette] [--report REPORT.json] [--] INPUT OUTPUT"
+
+///|
+priv struct CliConfig {
+  batch : Bool
+  preset : String
+  options : @shrink.Options
+  report_path : String?
+  input : String
+  output : String
+}
 
 ///|
 fn die(code : Int32, reason : String, detail : String) -> Unit {
   println(
     Json::object(
       Map([
-        ("schema_version", @json.to_json(1)),
+        ("schema_version", @json.to_json(2)),
         ("status", @json.to_json("error")),
         ("reason", @json.to_json(reason)),
         ("detail", @json.to_json(detail)),
@@ -33,9 +55,54 @@ fn path_bytes(path : String) -> Bytes {
 }
 
 ///|
-fn parse_cli(args : Array[String]) -> (@shrink.Options, Array[String]) raise {
+fn join_path(base : String, rel : String) -> String {
+  if base.has_suffix("/") || base.has_suffix("\\") {
+    base + rel
+  } else {
+    base + "/" + rel
+  }
+}
+
+///|
+fn parent_dir(path : String) -> String? {
+  let mut last_sep = -1
+  let chars = path.to_array()
+  for i, ch in chars {
+    if ch == '/' || ch == '\\' {
+      last_sep = i
+    }
+  }
+  if last_sep <= 0 {
+    None
+  } else {
+    Some(path[:last_sep].to_owned())
+  }
+}
+
+///|
+fn is_safe_relative(rel : String) -> Bool {
+  if rel.length() == 0 || rel.has_prefix("/") || rel.has_prefix("\\") {
+    return false
+  }
+  for part in rel.split("/") {
+    let seg = part.to_owned()
+    if seg == ".." || seg == "." || seg.length() == 0 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn parse_cli(args : Array[String]) -> CliConfig raise {
+  let mut batch = false
+  let mut preset = "default"
   let mut options = @shrink.Options::default()
-  let files = []
+  let mut max_candidates_override : Int32? = None
+  let mut max_work_override : Int64? = None
+  let mut no_palette = false
+  let mut report_path : String? = None
+  let files : Array[String] = []
   let mut index = 1
   let mut positional_only = false
   while index < args.length() {
@@ -51,7 +118,29 @@ fn parse_cli(args : Array[String]) -> (@shrink.Options, Array[String]) raise {
         println(HELP)
         @env.exit(0)
       }
-      "--no-palette" => options = { ..options, allow_palette: false, }
+      "--batch" => batch = true
+      "--no-palette" => no_palette = true
+      "--preset" => {
+        if index == args.length() {
+          fail("missing value for --preset")
+        }
+        let value = args[index]
+        index += 1
+        preset = value
+        options = match value {
+          "fast" => @shrink.Options::fast()
+          "default" => @shrink.Options::default()
+          "deep" => @shrink.Options::deep()
+          _ => fail("unknown preset \{value} (expected fast, default, or deep)")
+        }
+      }
+      "--report" => {
+        if index == args.length() {
+          fail("missing value for --report")
+        }
+        report_path = Some(args[index])
+        index += 1
+      }
       "--max-candidates" | "--max-work" => {
         if index == args.length() {
           fail("missing value for \{flag}")
@@ -59,33 +148,59 @@ fn parse_cli(args : Array[String]) -> (@shrink.Options, Array[String]) raise {
         let value = args[index]
         index += 1
         if flag == "--max-candidates" {
-          let count = @string.parse_int(value)
-          options = { ..options, max_candidates: count, }
+          max_candidates_override = Some(@string.parse_int(value))
         } else {
-          let work = @string.parse_int64(value)
-          options = { ..options, max_work: work, }
+          max_work_override = Some(@string.parse_int64(value))
         }
       }
       _ if flag.has_prefix("-") => fail("unknown option \{flag}")
       _ => files.push(flag)
     }
   }
+  if max_candidates_override is Some(count) {
+    options = { ..options, max_candidates: count, }
+  }
+  if max_work_override is Some(work) {
+    options = { ..options, max_work: work, }
+  }
+  if no_palette {
+    options = { ..options, allow_palette: false, }
+  }
   if files.length() != 2 {
     fail(HELP)
   }
-  (options, files)
+  if !batch && report_path is Some(_) {
+    fail("--report is only supported with --batch")
+  }
+  { batch, preset, options, report_path, input: files[0], output: files[1], }
 }
 
 ///|
-fn main {
-  let (options, files) = parse_cli(@env.args()) catch {
-    error => {
-      die(2, "invalid_options", "\{error}")
-      return
-    }
+fn status_str(status : @shrink.Status) -> String {
+  if status == Optimized {
+    "optimized"
+  } else {
+    "unchanged"
   }
+}
+
+///|
+fn reason_str(reason : @shrink.Reason) -> String {
+  match reason {
+    Smaller => "smaller"
+    NoSavings => "no_savings"
+    BudgetExhausted => "budget_exhausted"
+    MetadataPolicy => "metadata_policy"
+  }
+}
+
+///|
+fn run_single(config : CliConfig) -> Unit {
   let start = monotonic_ms()
-  let read = read_input(path_bytes(files[0]), options.limits.max_input_bytes)
+  let read = read_input(
+    path_bytes(config.input),
+    config.options.limits.max_input_bytes,
+  )
   match read[0] {
     1 => {
       die(5, "read_error", "cannot read the input as a regular file")
@@ -97,7 +212,7 @@ fn main {
     }
     _ => ()
   }
-  let outcome = @shrink.optimize_png(read[1:].to_owned(), options) catch {
+  let outcome = @shrink.optimize_png(read[1:].to_owned(), config.options) catch {
     error => {
       let code = match error {
         InvalidPng(_) => 3
@@ -108,7 +223,7 @@ fn main {
       return
     }
   }
-  match commit_output(path_bytes(files[1]), outcome.bytes) {
+  match commit_output(path_bytes(config.output), outcome.bytes) {
     0 => ()
     2 => {
       die(5, "output_exists", "output path already exists")
@@ -120,23 +235,13 @@ fn main {
     }
   }
   let report = outcome.report
-  let status = if report.status == Optimized {
-    "optimized"
-  } else {
-    "unchanged"
-  }
-  let reason = match report.reason {
-    Smaller => "smaller"
-    NoSavings => "no_savings"
-    BudgetExhausted => "budget_exhausted"
-    MetadataPolicy => "metadata_policy"
-  }
   println(
     Json::object(
       Map([
         ("schema_version", @json.to_json(report.schema_version)),
-        ("status", @json.to_json(status)),
-        ("reason", @json.to_json(reason)),
+        ("preset", @json.to_json(config.preset)),
+        ("status", @json.to_json(status_str(report.status))),
+        ("reason", @json.to_json(reason_str(report.reason))),
         ("input_bytes", @json.to_json(report.input_bytes)),
         ("output_bytes", @json.to_json(report.output_bytes)),
         ("elapsed_ms", @json.to_json(monotonic_ms() - start)),
@@ -147,4 +252,253 @@ fn main {
       ]),
     ).stringify(),
   )
+}
+
+///|
+fn run_batch(config : CliConfig) -> Unit {
+  let batch_start = monotonic_ms()
+  if is_same_or_nested(path_bytes(config.input), path_bytes(config.output)) != 0 {
+    die(
+      5, "invalid_output_dir", "input and output directories must not overlap",
+    )
+    return
+  }
+  let listed = list_pngs(path_bytes(config.input))
+  if listed.length() == 0 || listed[0] != 0 {
+    die(5, "read_error", "cannot list PNG files in input directory")
+    return
+  }
+  if ensure_dir(path_bytes(config.output)) != 0 {
+    die(5, "write_error", "cannot create output directory")
+    return
+  }
+  let text = @utf8.decode(listed[1:]) catch {
+    _ => {
+      die(5, "read_error", "invalid UTF-8 path in input directory")
+      return
+    }
+  }
+  let rel_paths : Array[String] = []
+  for line in text.split("\n") {
+    let s = line.to_owned()
+    if s.length() > 0 {
+      rel_paths.push(s)
+    }
+  }
+  rel_paths.sort()
+  let entries : Array[Json] = []
+  let mut optimized_count = 0
+  let mut unchanged_count = 0
+  let mut skipped_count = 0
+  let mut error_count = 0
+  let mut total_input_bytes = 0L
+  let mut total_output_bytes = 0L
+  for rel in rel_paths {
+    let file_start = monotonic_ms()
+    if !is_safe_relative(rel) {
+      error_count += 1
+      entries.push(
+        Json::object(
+          Map([
+            ("path", @json.to_json(rel)),
+            ("status", @json.to_json("error")),
+            ("reason", @json.to_json("invalid_path")),
+            ("detail", @json.to_json("unsafe relative path")),
+            ("elapsed_ms", @json.to_json(monotonic_ms() - file_start)),
+          ]),
+        ),
+      )
+      continue
+    }
+    let src_path = join_path(config.input, rel)
+    let dst_path = join_path(config.output, rel)
+    let read = read_input(
+      path_bytes(src_path),
+      config.options.limits.max_input_bytes,
+    )
+    match read[0] {
+      1 => {
+        error_count += 1
+        entries.push(
+          Json::object(
+            Map([
+              ("path", @json.to_json(rel)),
+              ("status", @json.to_json("error")),
+              ("reason", @json.to_json("read_error")),
+              (
+                "detail",
+                @json.to_json("cannot read the input as a regular file"),
+              ),
+              ("elapsed_ms", @json.to_json(monotonic_ms() - file_start)),
+            ]),
+          ),
+        )
+        continue
+      }
+      2 => {
+        error_count += 1
+        entries.push(
+          Json::object(
+            Map([
+              ("path", @json.to_json(rel)),
+              ("status", @json.to_json("error")),
+              ("reason", @json.to_json("resource_limit")),
+              ("detail", @json.to_json("input byte size")),
+              ("elapsed_ms", @json.to_json(monotonic_ms() - file_start)),
+            ]),
+          ),
+        )
+        continue
+      }
+      _ => ()
+    }
+    let outcome = @shrink.optimize_png(read[1:].to_owned(), config.options) catch {
+      error => {
+        error_count += 1
+        entries.push(
+          Json::object(
+            Map([
+              ("path", @json.to_json(rel)),
+              ("status", @json.to_json("error")),
+              ("reason", @json.to_json(error.code())),
+              ("detail", @json.to_json(error.detail())),
+              ("elapsed_ms", @json.to_json(monotonic_ms() - file_start)),
+            ]),
+          ),
+        )
+        continue
+      }
+    }
+    if parent_dir(dst_path) is Some(dir) {
+      if ensure_dir(path_bytes(dir)) != 0 {
+        error_count += 1
+        entries.push(
+          Json::object(
+            Map([
+              ("path", @json.to_json(rel)),
+              ("status", @json.to_json("error")),
+              ("reason", @json.to_json("write_error")),
+              ("detail", @json.to_json("cannot create output subdirectory")),
+              ("elapsed_ms", @json.to_json(monotonic_ms() - file_start)),
+            ]),
+          ),
+        )
+        continue
+      }
+    }
+    match commit_output(path_bytes(dst_path), outcome.bytes) {
+      0 => {
+        let rep = outcome.report
+        if rep.status == Optimized {
+          optimized_count += 1
+        } else {
+          unchanged_count += 1
+        }
+        total_input_bytes += rep.input_bytes.to_int64()
+        total_output_bytes += rep.output_bytes.to_int64()
+        entries.push(
+          Json::object(
+            Map([
+              ("path", @json.to_json(rel)),
+              ("status", @json.to_json(status_str(rep.status))),
+              ("reason", @json.to_json(reason_str(rep.reason))),
+              ("input_bytes", @json.to_json(rep.input_bytes)),
+              ("output_bytes", @json.to_json(rep.output_bytes)),
+              ("saved_bytes", @json.to_json(rep.input_bytes - rep.output_bytes)),
+              ("elapsed_ms", @json.to_json(monotonic_ms() - file_start)),
+              ("search_incomplete", @json.to_json(rep.search_incomplete)),
+              ("work_used", @json.to_json(rep.work_used)),
+              ("chosen", @json.to_json(rep.chosen)),
+            ]),
+          ),
+        )
+      }
+      2 => {
+        skipped_count += 1
+        entries.push(
+          Json::object(
+            Map([
+              ("path", @json.to_json(rel)),
+              ("status", @json.to_json("skipped")),
+              ("reason", @json.to_json("output_exists")),
+              ("detail", @json.to_json("output path already exists")),
+              ("elapsed_ms", @json.to_json(monotonic_ms() - file_start)),
+            ]),
+          ),
+        )
+      }
+      _ => {
+        error_count += 1
+        entries.push(
+          Json::object(
+            Map([
+              ("path", @json.to_json(rel)),
+              ("status", @json.to_json("error")),
+              ("reason", @json.to_json("write_error")),
+              ("detail", @json.to_json("could not atomically publish output")),
+              ("elapsed_ms", @json.to_json(monotonic_ms() - file_start)),
+            ]),
+          ),
+        )
+      }
+    }
+  }
+  let summary = Json::object(
+    Map([
+      ("schema_version", @json.to_json(2)),
+      ("mode", @json.to_json("batch")),
+      ("preset", @json.to_json(config.preset)),
+      ("input_dir", @json.to_json(config.input)),
+      ("output_dir", @json.to_json(config.output)),
+      ("total_files", @json.to_json(rel_paths.length())),
+      ("optimized_count", @json.to_json(optimized_count)),
+      ("unchanged_count", @json.to_json(unchanged_count)),
+      ("skipped_count", @json.to_json(skipped_count)),
+      ("error_count", @json.to_json(error_count)),
+      ("total_input_bytes", @json.to_json(total_input_bytes)),
+      ("total_output_bytes", @json.to_json(total_output_bytes)),
+      (
+        "total_saved_bytes",
+        @json.to_json(total_input_bytes - total_output_bytes),
+      ),
+      ("elapsed_ms", @json.to_json(monotonic_ms() - batch_start)),
+      ("files", Json::array(entries)),
+    ]),
+  ).stringify()
+  if config.report_path is Some(rpath) {
+    if parent_dir(rpath) is Some(dir) {
+      ignore(ensure_dir(path_bytes(dir)))
+    }
+    let bytes = @utf8.encode((summary + "\n")[:])
+    match commit_output(path_bytes(rpath), bytes) {
+      0 => ()
+      2 => {
+        die(5, "output_exists", "report path already exists")
+        return
+      }
+      _ => {
+        die(5, "write_error", "could not atomically publish report")
+        return
+      }
+    }
+  }
+  println(summary)
+  if error_count > 0 || skipped_count > 0 {
+    @env.exit(1)
+  }
+}
+
+///|
+fn main {
+  let config = parse_cli(@env.args()) catch {
+    error => {
+      die(2, "invalid_options", "\{error}")
+      return
+    }
+  }
+  if config.batch {
+    run_batch(config)
+  } else {
+    run_single(config)
+  }
 }
