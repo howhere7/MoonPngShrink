@@ -27,10 +27,24 @@ pub(all) struct Options {
   max_work : Int64
   levels : Array[Int32]
   allow_palette : Bool
+  palette_orders : Array[PaletteOrder]
 }
 
 ///|
-/// Default budgets and DEFLATE levels in search order.
+/// Fast preset tuned for low-latency builds with a bounded candidate budget.
+pub fn Options::fast() -> Options {
+  {
+    limits: Limits::default(),
+    max_candidates: 8,
+    max_work: 192L * 1024L * 1024L,
+    levels: [6],
+    allow_palette: true,
+    palette_orders: [AlphaFrequency],
+  }
+}
+
+///|
+/// Default balanced budgets, palette orderings, and DEFLATE levels in search order.
 pub fn Options::default() -> Options {
   {
     limits: Limits::default(),
@@ -38,6 +52,20 @@ pub fn Options::default() -> Options {
     max_work: 768L * 1024L * 1024L,
     levels: [6, 9],
     allow_palette: true,
+    palette_orders: [AlphaFrequency, Encounter],
+  }
+}
+
+///|
+/// Deep preset exploring multiple palette orderings, all filters, and higher work budgets.
+pub fn Options::deep() -> Options {
+  {
+    limits: Limits::default(),
+    max_candidates: 64,
+    max_work: 2048L * 1024L * 1024L,
+    levels: [6, 9],
+    allow_palette: true,
+    palette_orders: [AlphaFrequency, Luminance, Encounter],
   }
 }
 
@@ -49,6 +77,7 @@ pub struct Candidate {
   depth : Int32
   filter : Filter
   level : Int32
+  palette_order : PaletteOrder?
   bytes : Int32
   verified : Bool
 }
@@ -144,7 +173,7 @@ fn Search::trial(
     }
   }
   let candidate = {
-    representation: if encoding.color == 3 {
+    representation: if encoding.is_palette_rewrite {
       Indexed
     } else {
       Source
@@ -152,6 +181,7 @@ fn Search::trial(
     depth: encoding.depth,
     filter,
     level,
+    palette_order: encoding.palette_order,
     bytes: size,
     verified,
   }
@@ -169,15 +199,31 @@ fn Search::run(self : Search) -> Unit {
   if !self.trial(source, Adaptive, first) {
     return
   }
-  let palette = if self.options.allow_palette && permits_palette(self.image) {
+  let palettes : Array[Encoding] = []
+  if self.options.allow_palette &&
+    self.options.palette_orders.length() > 0 &&
+    permits_palette(self.image) {
     let pixels = self.image.header.width.to_int64() *
       self.image.header.height.to_int64()
     if !self.charge(pixels * 3L) {
       return
     }
-    exact_palette(self.image)
-  } else {
-    None
+    if collect_palette_stats(self.image) is Some(stats) {
+      for order in self.options.palette_orders {
+        let candidate = build_palette_encoding(self.image, stats, order)
+        let dup_source = self.image.header.color == 3 &&
+          candidate.depth == self.image.header.depth &&
+          candidate.palette[:].equal_to_bytes(self.image.palette.to_owned()) &&
+          candidate.alpha[:].equal_to_bytes(self.image.transparency.to_owned()) &&
+          candidate.rows == self.image.rows
+        let dup_prev = palettes
+          .iter()
+          .any(fn(existing) { same_encoding_layout(existing, candidate) })
+        if !dup_source && !dup_prev {
+          palettes.push(candidate)
+        }
+      }
+    }
   }
   let filters : Array[Filter] = [Adaptive, NoneFilter, Sub, Up, Average, Paeth]
   for level_index, level in self.options.levels {
@@ -186,28 +232,32 @@ fn Search::run(self : Search) -> Unit {
         !self.trial(source, filter, level) {
         return
       }
-      if palette is Some(indexed) && !self.trial(indexed, filter, level) {
-        return
+      for indexed in palettes {
+        if !self.trial(indexed, filter, level) {
+          return
+        }
       }
     }
   }
 }
 
 ///|
-/// Optimize a static, non-interlaced 8-bit RGB/RGBA PNG within the supplied limits.
+/// Optimize a static, non-interlaced PNG (8-bit grayscale, grayscale-alpha,
+/// RGB, RGBA, or 1/2/4/8-bit indexed) within the supplied limits and budget.
 /// A same-size candidate never replaces the input or an earlier candidate.
 pub fn optimize_png(input : Bytes, options : Options) -> Outcome raise PngError {
   if options.max_candidates < 0 ||
-    options.max_candidates > 108 ||
+    options.max_candidates > 256 ||
     options.max_work < 0L ||
     options.levels.length() == 0 ||
     options.levels.length() > 9 ||
+    options.palette_orders.length() > 3 ||
     !options.levels.iter().all(fn(level) { level >= 1 && level <= 9 }) {
     raise InvalidOptions(
-      "invalid candidate count, work limit or DEFLATE levels",
+      "invalid candidate count, work limit, palette orders or DEFLATE levels",
     )
   }
-  let image = decode_png(input, options.limits, allow_indexed=false)
+  let image = decode_png(input, options.limits)
   let search = {
     options,
     image,
@@ -233,7 +283,7 @@ pub fn optimize_png(input : Bytes, options : Options) -> Outcome raise PngError 
   {
     bytes: search.best,
     report: {
-      schema_version: 1,
+      schema_version: 2,
       status,
       reason,
       input_bytes: input.length(),

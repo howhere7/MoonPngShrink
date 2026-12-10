@@ -27,6 +27,7 @@ pub struct Candidate {
   depth : Int32
   filter : Filter
   level : Int32
+  palette_order : PaletteOrder?
   bytes : Int32
   verified : Bool
 }
@@ -57,12 +58,22 @@ pub(all) struct Options {
   max_work : Int64
   levels : Array[Int32]
   allow_palette : Bool
+  palette_orders : Array[PaletteOrder]
 }
+pub fn Options::deep() -> Self
 pub fn Options::default() -> Self
+pub fn Options::fast() -> Self
 
 pub struct Outcome {
   bytes : Bytes
   report : Report
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum PaletteOrder {
+  Encounter
+  AlphaFrequency
+  Luminance
 }
 
 #derive(Eq, @debug.Debug, @json.ToJson)
