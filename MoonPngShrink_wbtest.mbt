@@ -50,9 +50,7 @@ fn input_error(
   expected : PngError,
   limits~ : Limits = Limits::default(),
 ) -> Unit raise {
-  let result : Result[Decoded, PngError] = Ok(
-    decode_png(input, limits, allow_indexed=false),
-  ) catch {
+  let result : Result[Decoded, PngError] = Ok(decode_png(input, limits)) catch {
     e => Err(e)
   }
   match result {
@@ -63,11 +61,7 @@ fn input_error(
 
 ///|
 test "valid/rgb has an opaque fourth sample" {
-  let decoded = decode_png(
-    fixture_rgb(b"\x00\x01\x02\x03"),
-    Limits::default(),
-    allow_indexed=false,
-  )
+  let decoded = decode_png(fixture_rgb(b"\x00\x01\x02\x03"), Limits::default())
   assert_eq(decoded.rgba(0, 0), 0x010203FFU)
 }
 
@@ -76,7 +70,7 @@ test "valid/rgb transparency leaves truecolor samples intact" {
   let input = fixture_rgb(b"\x00\x01\x02\x03", before=[
     (b"tRNS", b"\x00\x01\x00\x02\x00\x03"),
   ])
-  let decoded = decode_png(input, Limits::default(), allow_indexed=false)
+  let decoded = decode_png(input, Limits::default())
   assert_eq(decoded.rgba(0, 0), 0x01020300U)
 }
 
@@ -90,7 +84,7 @@ test "edge/unknown safe chunks keep their original phase" {
   let png = fixture_rgb(b"\x00\x01\x02\x03", before=[(b"vpAg", b"a")], after=[
     (b"vpAg", b"b"),
   ])
-  let image = decode_png(png, Limits::default(), allow_indexed=false)
+  let image = decode_png(png, Limits::default())
   assert_eq(image.before[0].payload.to_owned(), b"a")
   assert_eq(image.after[0].payload.to_owned(), b"b")
   assert_false(image.blocks_rewrite)
@@ -99,7 +93,7 @@ test "edge/unknown safe chunks keep their original phase" {
 ///|
 test "edge/unknown unsafe chunks block rewrites" {
   let png = fixture_rgb(b"\x00\x01\x02\x03", after=[(b"vpAG", b"a")])
-  let image = decode_png(png, Limits::default(), allow_indexed=false)
+  let image = decode_png(png, Limits::default())
   assert_true(image.blocks_rewrite)
 }
 
@@ -403,13 +397,18 @@ test "edge/RGB16" {
 }
 
 ///|
-test "edge/input indexed" {
-  input_error(fixture_dimensions(1, 1, color=3, depth=1), UnsupportedPng(""))
+test "edge/grayscale 4-bit unsupported" {
+  input_error(fixture_dimensions(1, 1, color=0, depth=4), UnsupportedPng(""))
 }
 
 ///|
-test "edge/input grayscale" {
-  input_error(fixture_dimensions(1, 1, color=0), UnsupportedPng(""))
+test "edge/grayscale 16-bit unsupported" {
+  input_error(fixture_dimensions(1, 1, color=0, depth=16), UnsupportedPng(""))
+}
+
+///|
+test "edge/grayscale-alpha 16-bit unsupported" {
+  input_error(fixture_dimensions(1, 1, color=4, depth=16), UnsupportedPng(""))
 }
 
 ///|
@@ -508,6 +507,6 @@ test "invalid/iTXt missing translated keyword terminator" {
 ///|
 test "valid/text may follow image data" {
   let input = fixture_rgb(b"\x00\x01\x02\x03", after=[(b"tEXt", b"Title\x00x")])
-  let image = decode_png(input, Limits::default(), allow_indexed=false)
+  let image = decode_png(input, Limits::default())
   assert_eq(image.after[0].tag, b"tEXt")
 }

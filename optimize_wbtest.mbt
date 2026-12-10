@@ -45,10 +45,21 @@ fn palette_fixture(colors : Int32) -> Bytes {
 }
 
 ///|
+fn exact_palette(
+  image : Decoded,
+  order~ : PaletteOrder = Encounter,
+) -> Encoding? {
+  match collect_palette_stats(image) {
+    Some(stats) => Some(build_palette_encoding(image, stats, order))
+    None => None
+  }
+}
+
+///|
 fn assert_exact(input : Bytes, output : Bytes) -> Unit raise {
   let limits = Limits::default()
-  let a = decode_png(input, limits, allow_indexed=false)
-  let b = decode_png(output, limits, allow_indexed=true)
+  let a = decode_png(input, limits)
+  let b = decode_png(output, limits)
   assert_eq(a.header.width, b.header.width)
   assert_eq(a.header.height, b.header.height)
   for y in 0..<a.header.height {
@@ -140,11 +151,7 @@ test "valid/png candidate order and results are deterministic" {
 
 ///|
 fn assert_depth(colors : Int32, depth : Int32) -> Unit raise {
-  let source = decode_png(
-    palette_fixture(colors),
-    Limits::default(),
-    allow_indexed=false,
-  )
+  let source = decode_png(palette_fixture(colors), Limits::default())
   match exact_palette(source) {
     Some(rep) => assert_eq(rep.depth, depth)
     None => fail("expected an exact palette")
@@ -193,11 +200,7 @@ test "valid/two hundred fifty-six colors use 8 bits" {
 
 ///|
 test "edge/257 RGBA values skip palette" {
-  let image = decode_png(
-    palette_fixture(257),
-    Limits::default(),
-    allow_indexed=false,
-  )
+  let image = decode_png(palette_fixture(257), Limits::default())
   assert_true(exact_palette(image) is None)
 }
 
@@ -213,7 +216,7 @@ test "edge/palette fallback does not stop the source search" {
 ///|
 fn assert_filter_roundtrip(filter : Filter, indexed : Bool) -> Unit raise {
   let input = palette_fixture(5)
-  let original = decode_png(input, Limits::default(), allow_indexed=false)
+  let original = decode_png(input, Limits::default())
   let encoding = if indexed {
     exact_palette(original).unwrap()
   } else {
@@ -297,7 +300,7 @@ test "valid/alpha-palette output uses no tRNS for an opaque source" {
       (x % 3).to_byte()
     }
   })
-  let original = decode_png(input, Limits::default(), allow_indexed=false)
+  let original = decode_png(input, Limits::default())
   let palette = exact_palette(original).unwrap()
   assert_eq(palette.alpha, b"")
   assert_eq(palette.palette.length(), 9)
@@ -313,7 +316,7 @@ test "edge/invalid layout references a missing palette entry" {
     (b"IEND", b""),
   ])
   let result : Result[Decoded, PngError] = Ok(
-    decode_png(png, Limits::default(), allow_indexed=true),
+    decode_png(png, Limits::default()),
   ) catch {
     e => Err(e)
   }

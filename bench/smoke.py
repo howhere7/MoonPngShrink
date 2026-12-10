@@ -119,9 +119,114 @@ class Smoke(unittest.TestCase):
         self.assertEqual(list(self.root.glob(".moonpngshrink-*")), [])
 
     def test_png_beyond_supported_scope_is_reported(self):
-        Image.new("L", (2, 2)).save(self.source)
+        # 16-bit grayscale is outside 1.0.0 scope (only 8-bit grayscale/LA/RGB/RGBA and 1/2/4/8-bit indexed).
+        Image.new("I;16", (2, 2)).save(self.source)
         self.assertEqual(self.invoke(code=4)["reason"], "unsupported_png")
         self.assertFalse(self.output.exists())
+
+    def test_grayscale_and_gray_alpha_and_indexed_cli(self):
+        # 8-bit grayscale with tRNS
+        gray = Image.new("L", (64, 16))
+        gray.putdata([40 if i % 2 == 0 else 200 for i in range(64 * 16)])
+        gray.save(self.source, transparency=40, compress_level=0)
+        res = self.invoke()
+        self.assertEqual(res["status"], "optimized")
+        verify(self.source.read_bytes(), self.output.read_bytes())
+
+        # 8-bit grayscale-alpha
+        out_la = self.root / "la.png"
+        la = Image.new("LA", (64, 16))
+        la.putdata([(80, (i % 4) * 85) for i in range(64 * 16)])
+        la.save(self.source, compress_level=0)
+        res_la = self.invoke(output=out_la)
+        self.assertEqual(res_la["status"], "optimized")
+        verify(self.source.read_bytes(), out_la.read_bytes())
+
+        # 8-bit indexed with unused entries -> shrinks to 1-bit
+        out_idx = self.root / "indexed.png"
+        pal_img = Image.new("P", (64, 16))
+        palette = [i % 256 for i in range(768)]
+        pal_img.putpalette(palette)
+        pal_img.putdata([5 if i % 2 == 0 else 20 for i in range(64 * 16)])
+        pal_img.save(self.source, compress_level=0)
+        res_idx = self.invoke("--preset", "deep", output=out_idx)
+        self.assertEqual(res_idx["status"], "optimized")
+        self.assertEqual(res_idx["preset"], "deep")
+        self.assertEqual(chunks(out_idx.read_bytes())[0][1][8], 1)
+        verify(self.source.read_bytes(), out_idx.read_bytes())
+
+    def test_presets_fast_and_deep(self):
+        self.frame()
+        out_fast = self.root / "fast.png"
+        out_deep = self.root / "deep.png"
+        r_fast = self.invoke("--preset", "fast", output=out_fast)
+        r_deep = self.invoke("--preset", "deep", output=out_deep)
+        self.assertEqual(r_fast["preset"], "fast")
+        self.assertEqual(r_deep["preset"], "deep")
+        self.assertLessEqual(r_deep["output_bytes"], r_fast["output_bytes"])
+        verify(self.source.read_bytes(), out_fast.read_bytes())
+        verify(self.source.read_bytes(), out_deep.read_bytes())
+
+    def test_batch_directory_and_resume_after_partial_failure(self):
+        in_dir = self.root / "assets"
+        out_dir = self.root / "dist"
+        report_file = self.root / "batch-report.json"
+        (in_dir / "icons").mkdir(parents=True)
+        (in_dir / "ui").mkdir(parents=True)
+
+        # Valid RGBA, valid grayscale, corrupted PNG, unsupported 16-bit PNG
+        self.frame()
+        (in_dir / "icons" / "badge.png").write_bytes(self.source.read_bytes())
+        gray = Image.new("L", (48, 12))
+        gray.putdata([i % 256 for i in range(48 * 12)])
+        gray.save(in_dir / "ui" / "shade.png", compress_level=0)
+        (in_dir / "ui" / "broken.png").write_bytes(b"\x89PNG\r\n\x1a\nbad")
+        Image.new("I;16", (4, 4)).save(in_dir / "ui" / "hdr16.png")
+
+        # Overlapping input/output directory must be rejected
+        overlap = subprocess.run(
+            [EXE, "--batch", in_dir, in_dir / "sub"],
+            capture_output=True, check=False, timeout=30,
+        )
+        self.assertEqual(overlap.returncode, 5)
+        self.assertEqual(json.loads(overlap.stdout)["reason"], "invalid_output_dir")
+
+        # First batch run: 2 succeed, 2 errors -> exit code 1, report written
+        proc1 = subprocess.run(
+            [EXE, "--batch", "--preset", "fast", "--report", report_file, in_dir, out_dir],
+            capture_output=True, check=False, timeout=30,
+        )
+        self.assertEqual(proc1.returncode, 1)
+        rep1 = json.loads(proc1.stdout)
+        self.assertEqual(rep1["mode"], "batch")
+        self.assertEqual(rep1["total_files"], 4)
+        self.assertEqual(rep1["optimized_count"], 2)
+        self.assertEqual(rep1["error_count"], 2)
+        self.assertEqual(rep1["skipped_count"], 0)
+        self.assertTrue(report_file.exists())
+        self.assertEqual(json.loads(report_file.read_text(encoding="utf-8")), rep1)
+        verify((in_dir / "icons" / "badge.png").read_bytes(), (out_dir / "icons" / "badge.png").read_bytes())
+        verify((in_dir / "ui" / "shade.png").read_bytes(), (out_dir / "ui" / "shade.png").read_bytes())
+
+        # Simulate partial failure rerun: remove one output and fix the two bad inputs
+        first_badge_bytes = (out_dir / "icons" / "badge.png").read_bytes()
+        (out_dir / "ui" / "shade.png").unlink()
+        (in_dir / "ui" / "broken.png").unlink()
+        (in_dir / "ui" / "hdr16.png").unlink()
+
+        proc2 = subprocess.run(
+            [EXE, "--batch", in_dir, out_dir],
+            capture_output=True, check=False, timeout=30,
+        )
+        self.assertEqual(proc2.returncode, 1)
+        rep2 = json.loads(proc2.stdout)
+        self.assertEqual(rep2["total_files"], 2)
+        self.assertEqual(rep2["skipped_count"], 1)
+        self.assertEqual(rep2["optimized_count"], 1)
+        self.assertEqual(rep2["error_count"], 0)
+        # Existing file must never be overwritten!
+        self.assertEqual((out_dir / "icons" / "badge.png").read_bytes(), first_badge_bytes)
+        verify((in_dir / "ui" / "shade.png").read_bytes(), (out_dir / "ui" / "shade.png").read_bytes())
 
     def test_tiny_reference_png_can_be_copied(self):
         png = io.BytesIO()
