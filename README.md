@@ -1,31 +1,49 @@
 # MoonPngShrink
 
-MoonPngShrink searches for a smaller encoding of a static 8-bit RGB or RGBA PNG. It compares full file sizes and redecodes a candidate before using it. Straight RGBA samples, including hidden RGB under zero alpha, stay identical.
+MoonPngShrink 是一个用 MoonBit 实现的 PNG 无损优化库，附带原生命令行工具。它面向网站、文档站、游戏和桌面应用的资源维护者，支持非交错静态 8 位灰度、灰度透明、RGB、RGBA 以及 1/2/4/8 位索引 PNG，在确定性预算内比较完整输出文件体积，并在提交前重新解码做直通道 RGBA 逐像素与元数据复核。
 
-## Command line
+## 命令行用法
 
-Build with MoonBit `0.10.20+65efd5b93` and a native C toolchain.
+使用 MoonBit `0.10.20+65efd5b93` 和原生 C 工具链构建：
 
 ```sh
 git clone https://github.com/howhere7/MoonPngShrink.git
 cd MoonPngShrink
+moon build --target native --release cmd/main
+```
+
+### 单文件优化
+
+```sh
 moon run cmd/main --release -- input.png output.png
+moon run cmd/main --release -- --preset fast input.png output.png
+moon run cmd/main --release -- --preset deep --max-candidates 48 input.png output.png
 moon run cmd/main --release -- --max-candidates 6 --max-work 40000000 input.png output.png
 ```
 
-Use a new output path. Successful calls write either the smaller checked PNG or the original bytes. The command writes one JSON report with file sizes, candidate sizes and strategies, the selected candidate, work used, elapsed milliseconds, and the reason for the decision. Set `--no-palette` to search only the source representation. A zero search budget verifies the input and copies the original bytes.
+### 批量目录优化与构建集成
 
-| Exit code | Result |
+```sh
+moon run cmd/main --release -- --batch --preset default --report dist/report.json assets dist
+```
+
+- 必须使用独立且不重叠的输出路径或目录；已存在的目标文件不会被意外覆盖（批量模式下记为 `skipped / output_exists`，便于中途失败后安全重跑）。
+- 单文件与批量模式均输出确定性 `schema_version: 2` JSON 报告，详见 [docs/REPORT.md](docs/REPORT.md)。
+- 可复现的资源构建流水线示例见 [examples/asset_pipeline/build.py](examples/asset_pipeline/build.py)，全部 10 个端到端示例可通过 `python examples/run_examples.py _build/native/release/build/cmd/main/main.exe` 一键复跑验证。
+
+| 单文件退出码 | 含义 |
 | --- | --- |
-| 0 | Optimized or unchanged. See `status`, `reason`, and `search_incomplete`. |
-| 2 | Invalid options |
-| 3 | Malformed PNG |
-| 4 | Unsupported PNG feature or resource limit |
-| 5 | File read, output conflict, or output write failure |
+| `0` | 成功（`optimized` 或 `unchanged`，见 `status`、`reason`、`search_incomplete`） |
+| `2` | 参数或配置非法 |
+| `3` | 输入 PNG 损坏 |
+| `4` | 不支持的 PNG 特性或触发资源上限 |
+| `5` | 文件读取失败、输出冲突或原子写入失败 |
 
-## Library
+批量模式在全部文件成功时返回 `0`，存在跳过或单文件错误时完整输出汇总报告并返回 `1`。
 
-Import `howhere7/moonpngshrink` as `@moonpngshrink`. The byte API works on native and JavaScript.
+## 库接口
+
+引入 `howhere7/moonpngshrink`（支持 `native`、`js` 和 `wasm-gc` 三个后端，无第三方 Mooncakes 运行时依赖）：
 
 ```moonbit
 pub fn shrink_png(
@@ -35,15 +53,15 @@ pub fn shrink_png(
 }
 ```
 
-`Outcome` contains `bytes` and `report`. Reports use a deterministic work budget and expose each attempted filter, DEFLATE level, representation and file size. A candidate marked `verified` passed the internal pixel and metadata check when it improved the best result so far.
+提供三套预设预算：`Options::fast()`、`Options::default()` 与 `Options::deep()`，调用方也可自定义 `max_candidates`、`max_work`、`levels`、`allow_palette` 与 `palette_orders`（`AlphaFrequency`、`Luminance`、`Encounter`）。
 
-## Format and preservation
+## 文档与验收证据
 
-- Input supports non-interlaced static RGB and RGBA at 8 bits per channel. RGB transparency keys are supported. APNG, Adam7, grayscale, indexed input and 16-bit input return an unsupported-format error.
-- Output uses the original color type or an exact 1-, 2-, 4- or 8-bit palette. Palette entries distinguish different alpha values even when RGB matches.
-- Known color, physical-dimension and text chunks are carried forward with their original bytes and ordering. Existing palette dependencies and other representation-dependent chunks keep the source color type. Unknown ancillary chunks marked unsafe to copy force a byte-identical result.
-- The default input limits are 64 MiB of file data, 12 Mi pixels, 64 MiB of inflated scanlines and 4,096 chunks. Default search uses up to 24 candidates, 768 Mi work units and DEFLATE levels 6 and 9. The current toolchain supplies zlib compression and decompression through its Apache-2.0 core library.
+- [docs/SUPPORT.md](docs/SUPPORT.md) — 1.0.0 输入/输出支持矩阵与明确不支持范围
+- [docs/LOSSLESS.md](docs/LOSSLESS.md) — 直通道 RGBA 像素语义、透明像素 RGB 保留与元数据/索引重映射契约
+- [docs/REPORT.md](docs/REPORT.md) — `schema_version: 2` 单文件与批量报告字段、状态码和预设预算说明
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — 100 张冻结真实语料、基线与 Oxipng 对照、0.1.0/1.0.0 及三档预设实测数据
 
-## License
+## 许可证
 
 [Apache-2.0](LICENSE).
