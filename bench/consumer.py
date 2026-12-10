@@ -1,4 +1,4 @@
-"""Build a clean external project against the unpacked local module archive."""
+"""Build a clean external project against the unpacked local module archive across native, js, and wasm-gc."""
 import argparse
 import json
 from pathlib import Path
@@ -22,7 +22,7 @@ def main():
         dependency = root / "vendor"
         with ZipFile(args.archive) as archive:
             names = archive.namelist()
-            forbidden = {"goal.md", "AGENTS.md", "copilot-setup-steps.yml"}
+            forbidden = {"goal.md", "AGENTS.md", "copilot-setup-steps.yml", "项目申报书.md"}
             if any(Path(name).name in forbidden for name in names):
                 raise ValueError("local planning or AI configuration entered the package")
             archive.extractall(dependency)
@@ -37,7 +37,7 @@ def main():
         )
         (consumer / "moon.mod").write_text(
             'name = "local/consumer"\nversion = "0.0.1"\n'
-            'import { "howhere7/moonpngshrink@0.1.0" }\n', encoding="utf-8",
+            'import { "howhere7/moonpngshrink@1.0.0" }\n', encoding="utf-8",
         )
         (consumer / "moon.pkg").write_text(
             'import {\n  "howhere7/moonpngshrink" @shrink,\n}\n'
@@ -46,15 +46,15 @@ def main():
         literal = "".join(f"\\x{value:02x}" for value in bytes.fromhex(SOURCE))
         (consumer / "main.mbt").write_text(f'''fn main raise {{
   let source = b"{literal}"
-  let options = {{ ..@shrink.Options::default(), max_candidates: 0 }}
+  let options = {{ ..@shrink.Options::fast(), max_candidates: 0 }}
   let result = @shrink.optimize_png(source, options)
-  if result.bytes != source || result.report.reason != BudgetExhausted {{
+  if result.bytes != source || result.report.reason != BudgetExhausted || result.report.schema_version != 2 {{
     fail("unexpected library result")
   }}
   println("clean consumer OK")
 }}
 ''', encoding="utf-8")
-        for target in ("native", "js"):
+        for target in ("native", "js", "wasm-gc"):
             subprocess.run(["moon", "run", ".", "--target", target], cwd=consumer, check=True)
 
 

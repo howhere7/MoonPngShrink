@@ -26,27 +26,30 @@ jobs:
         run: |
           curl -fsSL --retry 3 https://cli.moonbitlang.com/install/unix.sh | bash -s -- "$MOONBIT_VERSION"
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
-      - name: Check and test both targets
+      - name: Check and test native, js, and wasm-gc targets
         run: |
           moon version --all
           moon fmt --check
           moon check --warn-list +73 --target native
           moon check --warn-list +73 --target js
+          moon check --warn-list +73 --target wasm-gc
           moon test --target native
           moon test --target js
+          moon test --target wasm-gc
           moon info --target native
           git diff --exit-code -- pkg.generated.mbti cmd/main/pkg.generated.mbti
-      - name: Verify native CLI and local package consumption
+      - name: Verify native CLI, 10 examples, and local 1.0.0 package consumption
         run: |
           python -m pip install -r bench/requirements.txt
           moon build --target native --release cmd/main
           python bench/smoke.py _build/native/release/build/cmd/main/main.exe
+          python examples/run_examples.py _build/native/release/build/cmd/main/main.exe
           moon package
-          python bench/consumer.py _build/publish/howhere7-moonpngshrink-0.1.0.zip
+          python bench/consumer.py _build/publish/howhere7-moonpngshrink-1.0.0.zip
 
   corpus:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v4
@@ -59,7 +62,7 @@ jobs:
         run: |
           curl -fsSL --retry 3 https://cli.moonbitlang.com/install/unix.sh | bash -s -- "$MOONBIT_VERSION"
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
-      - name: Compare the frozen corpus
+      - name: Compare the frozen 100-image corpus
         run: |
           python -m pip install -r bench/requirements.txt
           mkdir -p .acceptance
