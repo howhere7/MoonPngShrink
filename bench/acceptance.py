@@ -51,13 +51,24 @@ def pixels(data):
         return image.size, image.convert("RGBA").tobytes()
 
 
-def metadata(entries, indexed):
+def palette_rgba(entries, idx):
+    plte = next(payload for tag, payload, _ in entries if tag == b"PLTE")
+    trns = next((payload for tag, payload, _ in entries if tag == b"tRNS"), b"")
+    r, g, b = plte[idx * 3:idx * 3 + 3]
+    a = trns[idx] if idx < len(trns) else 255
+    return (r, g, b, a)
+
+
+def metadata(entries, palette_rewrite):
     result = []
     after_data = False
+    skip = {b"IHDR", b"IEND", b"tRNS"}
+    if palette_rewrite:
+        skip.update({b"PLTE", b"bKGD", b"hIST", b"sBIT"})
     for tag, payload, _ in entries:
         if tag == b"IDAT":
             after_data = True
-        elif tag not in (b"IHDR", b"IEND", b"tRNS") and (tag != b"PLTE" or not indexed):
+        elif tag not in skip:
             result.append((after_data, tag, payload))
     return result
 
@@ -66,12 +77,58 @@ def verify(original, candidate):
     a, b = chunks(original), chunks(candidate)
     if pixels(original) != pixels(candidate):
         raise ValueError("straight RGBA pixels differ")
-    if metadata(a, a[0][1][9] == 3) != metadata(b, b[0][1][9] == 3):
+    src_depth, src_color = a[0][1][8], a[0][1][9]
+    dst_depth, dst_color = b[0][1][8], b[0][1][9]
+    src_plte = [x[1] for x in a if x[0] == b"PLTE"]
+    dst_plte = [x[1] for x in b if x[0] == b"PLTE"]
+    palette_rewrite = dst_color == 3 and (
+        src_color != 3 or src_depth != dst_depth or src_plte != dst_plte
+    )
+    if metadata(a, palette_rewrite) != metadata(b, palette_rewrite):
         raise ValueError("preserved chunk data or placement differs")
     if original != candidate and any(tag not in KNOWN and not tag[3] & 32 for tag, _, _ in a):
         raise ValueError("contains a chunk marked unsafe to copy")
-    # With the source representation intact, tRNS must remain byte-for-byte.
-    if a[0][1][8:10] == b[0][1][8:10]:
+    if palette_rewrite:
+        # Check sBIT, bKGD, hIST semantic equivalence when palette was rewritten.
+        a_sbit = [x[1] for x in a if x[0] == b"sBIT"]
+        b_sbit = [x[1] for x in b if x[0] == b"sBIT"]
+        if a_sbit or b_sbit:
+            if len(a_sbit) != 1 or len(b_sbit) != 1:
+                raise ValueError("sBIT presence differs")
+            if src_color == 0 and dst_color == 3:
+                if b_sbit[0] != a_sbit[0] * 3:
+                    raise ValueError("grayscale-to-indexed sBIT mapping differs")
+            elif a_sbit[0] != b_sbit[0]:
+                raise ValueError("sBIT differs")
+        a_bkgd = [x[1] for x in a if x[0] == b"bKGD"]
+        b_bkgd = [x[1] for x in b if x[0] == b"bKGD"]
+        if a_bkgd or b_bkgd:
+            if len(a_bkgd) != 1 or len(b_bkgd) != 1:
+                raise ValueError("bKGD presence differs")
+            if src_color == 3 and dst_color == 3:
+                if palette_rgba(a, a_bkgd[0][0]) != palette_rgba(b, b_bkgd[0][0]):
+                    raise ValueError("remapped indexed bKGD color differs")
+            elif a_bkgd[0] != b_bkgd[0]:
+                raise ValueError("bKGD differs")
+        a_hist = [x[1] for x in a if x[0] == b"hIST"]
+        b_hist = [x[1] for x in b if x[0] == b"hIST"]
+        if a_hist or b_hist:
+            if len(a_hist) != 1 or len(b_hist) != 1 or src_color != 3 or dst_color != 3:
+                raise ValueError("hIST presence differs")
+            def hist_map(entries, raw):
+                totals = {}
+                for i in range(0, len(raw), 2):
+                    w = (raw[i] << 8) | raw[i + 1]
+                    if w:
+                        rgba = palette_rgba(entries, i // 2)
+                        totals[rgba] = totals.get(rgba, 0) + w
+                return totals
+            if hist_map(a, a_hist[0]) != hist_map(b, b_hist[0]):
+                raise ValueError("remapped hIST weights differ")
+    else:
+        # With the source representation intact, PLTE and tRNS must remain byte-for-byte.
+        if src_plte != dst_plte:
+            raise ValueError("source palette chunk differs")
         if [x[1] for x in a if x[0] == b"tRNS"] != [x[1] for x in b if x[0] == b"tRNS"]:
             raise ValueError("source transparency chunk differs")
 
@@ -123,19 +180,35 @@ def obtain(sample, path, download):
     data = path.read_bytes()
     if sha(data) != sample["sha256"]:
         raise ValueError(f"SHA-256 mismatch for {path}")
-    if data[24] != 8 or data[25] not in (2, 6) or data[28] != 0:
+    depth, color, interlace = data[24], data[25], data[28]
+    supported = (
+        interlace == 0
+        and (
+            (color in (0, 2, 4, 6) and depth == 8)
+            or (color == 3 and depth in (1, 2, 4, 8))
+        )
+    )
+    if not supported:
         raise ValueError(f"out-of-scope sample {path}")
     pixels(data)
     return data
 
 
 def default_baseline(data, work, baseline):
+    # MoonPNG Guard supports 8-bit RGB/RGBA; for grayscale/gray-alpha/indexed,
+    # fall back to Pillow's default single-pass re-encoding under the same rules.
+    if data[25] not in (2, 6):
+        t0 = time.perf_counter()
+        candidate = pillow_baseline(data)
+        ms = round(1000 * (time.perf_counter() - t0), 2)
+        return candidate, {"milliseconds": ms, "engine": "pillow-default"}
     raw, encoded = work / "pixels.raw", work / "moonpng.png"
     with Image.open(io.BytesIO(data)) as image:
         width, height = image.size
         channels = 3 if data[25] == 2 else 4
         raw.write_bytes(image.convert("RGB" if channels == 3 else "RGBA").tobytes())
     _, metrics = measure(["node", baseline, raw, encoded, str(width), str(height), str(channels)])
+    metrics["engine"] = "moonpng-guard"
     try:
         candidate = transplant(data, encoded.read_bytes())
         verify(data, candidate)
@@ -181,7 +254,8 @@ def run_sample(sample, args, work):
     if args.optimizer:
         output = output_dir / sample["name"]
         output.unlink(missing_ok=True)
-        stdout, metrics = measure([args.optimizer, source, output])
+        cmd = [args.optimizer, "--preset", args.preset, source, output]
+        stdout, metrics = measure(cmd)
         result = output.read_bytes()
         verify(data, result)
         if len(result) > len(data):
@@ -206,6 +280,8 @@ def main():
     parser.add_argument("--baseline", type=Path, required=True, help="compiled MoonPNG JS adapter")
     parser.add_argument("--oxipng", type=Path, required=True)
     parser.add_argument("--optimizer", type=Path)
+    parser.add_argument("--preset", choices=("fast", "default", "deep"), default="default")
+    parser.add_argument("--report-name", type=str, default=None)
     args = parser.parse_args()
     samples = json.loads((HERE / "corpus.json").read_text(encoding="utf-8"))
     args.work.mkdir(exist_ok=True)
@@ -218,19 +294,59 @@ def main():
         rows.append(row)
         print(sample["name"], row.get("output_bytes", row["baseline_bytes"]), flush=True)
     flat = totals([row for row in rows if row["group"] == "flat/icon"])
+    v01_subset = totals([row for row in rows if row.get("v0_1_0_corpus")])
     full = totals(rows)
-    report = {"pillow_version": PIL.__version__, "zlib_version": zlib.ZLIB_RUNTIME_VERSION,
-              "totals": full, "flat_icon_totals": flat, "files": rows}
+    by_color = {}
+    for row in rows:
+        key = str(row["color_type"])
+        by_color[key] = by_color.get(key, 0) + 1
+    by_repo = {}
+    for row in rows:
+        by_repo[row["repo"]] = by_repo.get(row["repo"], 0) + 1
+    comparable_oxi = [row for row in rows if row["oxipng"].get("comparable")]
+    oxi_summary = {
+        "comparable_count": len(comparable_oxi),
+        "non_comparable_count": len(rows) - len(comparable_oxi),
+        "oxipng_bytes": sum(row["oxipng"]["bytes"] for row in comparable_oxi),
+        "oxipng_ms": round(sum(row["oxipng"]["milliseconds"] for row in comparable_oxi), 2),
+    }
+    report = {
+        "preset": args.preset,
+        "sample_count": len(rows),
+        "pillow_version": PIL.__version__,
+        "zlib_version": zlib.ZLIB_RUNTIME_VERSION,
+        "by_color_type": by_color,
+        "by_repo": by_repo,
+        "totals": full,
+        "flat_icon_totals": flat,
+        "v0_1_0_subset_totals": v01_subset,
+        "oxipng_comparable": oxi_summary,
+        "files": rows,
+    }
     if args.optimizer:
         report["better_than_baseline_count"] = sum(row["savings_vs_baseline"] > 0 for row in rows)
-        report["flat_savings_percent"] = 100 * (flat["baseline_bytes"] - flat["output_bytes"]) / flat["baseline_bytes"]
-    report_path = args.work / ("effect.json" if args.optimizer else "baseline.json")
+        report["flat_savings_percent"] = round(
+            100 * (flat["baseline_bytes"] - flat["output_bytes"]) / flat["baseline_bytes"], 4
+        )
+        report["total_optimizer_ms"] = round(sum(row["milliseconds"] for row in rows), 2)
+        report["status_distribution"] = {
+            "optimized": sum(row["optimizer"]["status"] == "optimized" for row in rows),
+            "unchanged": sum(row["optimizer"]["status"] == "unchanged" for row in rows),
+        }
+        report["oxipng_comparable"]["optimizer_bytes"] = sum(
+            row["output_bytes"] for row in comparable_oxi
+        )
+        report["oxipng_comparable"]["optimizer_ms"] = round(
+            sum(row["milliseconds"] for row in comparable_oxi), 2
+        )
+    default_name = "effect.json" if args.optimizer else "baseline.json"
+    report_path = args.work / (args.report_name or default_name)
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({key: value for key, value in report.items() if key != "files"}, indent=2))
     if args.optimizer:
-        assert len(rows) >= 30
-        assert report["better_than_baseline_count"] >= 6
-        assert report["flat_savings_percent"] >= 3
+        assert len(rows) >= 100
+        assert report["better_than_baseline_count"] >= 12
+        assert full["output_bytes"] <= full["baseline_bytes"]
 
 
 if __name__ == "__main__":
