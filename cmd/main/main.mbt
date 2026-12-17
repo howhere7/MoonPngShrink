@@ -65,13 +65,11 @@ fn join_path(base : String, rel : String) -> String {
 
 ///|
 fn parent_dir(path : String) -> String? {
-  let mut last_sep = -1
-  let chars = path.to_array()
-  for i, ch in chars {
-    if ch == '/' || ch == '\\' {
-      last_sep = i
-    }
-  }
+  // Slicing uses UTF-16 offsets, which may differ from character indices.
+  let last_sep = path
+    .rev_find("/")
+    .unwrap_or(-1)
+    .max(path.rev_find("\\").unwrap_or(-1))
   if last_sep <= 0 {
     None
   } else {
@@ -296,7 +294,7 @@ fn run_batch(config : CliConfig) -> Unit {
     }
   }
   let rel_paths : Array[String] = []
-  for line in text.split("\n") {
+  for line in text.split("\u{0}") {
     let s = line.to_owned()
     if s.length() > 0 {
       rel_paths.push(s)

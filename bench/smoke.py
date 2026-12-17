@@ -2,6 +2,7 @@
 import argparse
 import io
 import json
+import os
 from pathlib import Path
 import random
 import subprocess
@@ -204,6 +205,36 @@ class Smoke(unittest.TestCase):
         budget = {"max_candidates": 2, "max_work": "9007199254740993", "allow_palette": False}
         self.assertEqual(self.invoke(*args)["budget"], budget)
         self.assertEqual(self.batch(*args)["budget"], budget)
+
+    def test_batch_paths_roundtrip_without_splitting_or_truncation(self):
+        nested = self.root / "assets" / "images-🎨"
+        nested.mkdir(parents=True)
+        name = "深色.PNG" if os.name == "nt" else "深色\nasset.PNG"
+        self.frame()
+        (nested / name).write_bytes(self.source.read_bytes())
+        report = self.batch()
+        self.assertEqual([r["path"] for r in report["files"]], [f"{nested.name}/{name}"])
+        verify(self.source.read_bytes(), (self.root / "dist" / nested.name / name).read_bytes())
+
+    def test_batch_write_failure_then_retry(self):
+        assets = self.root / "assets"
+        dist = self.root / "dist"
+        (assets / "ui").mkdir(parents=True)
+        dist.mkdir()
+        self.frame()
+        for rel in ("first.png", "ui/badge.png"):
+            (assets / rel).write_bytes(self.source.read_bytes())
+        obstruction = dist / "ui"
+        obstruction.write_bytes(b"existing resource")
+        first = self.batch(code=1)
+        self.assertEqual([r["reason"] for r in first["files"]], ["smaller", "write_error"])
+        self.assertEqual(obstruction.read_bytes(), b"existing resource")
+        kept = (dist / "first.png").read_bytes()
+        obstruction.unlink()
+        second = self.batch(code=1)
+        self.assertEqual([r["reason"] for r in second["files"]], ["output_exists", "smaller"])
+        self.assertEqual((dist / "first.png").read_bytes(), kept)
+        verify(self.source.read_bytes(), (dist / "ui/badge.png").read_bytes())
 
     def test_batch_directory_and_resume_after_partial_failure(self):
         in_dir = self.root / "assets"

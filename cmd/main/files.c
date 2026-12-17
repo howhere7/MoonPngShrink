@@ -1,5 +1,6 @@
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #endif
 #include "moonbit.h"
 #include <ctype.h>
@@ -41,6 +42,10 @@ static void buf_init(str_buf *b) {
 
 static void buf_append(str_buf *b, const char *s, size_t n) {
     if (b->failed) return;
+    if (n > INT32_MAX - b->len) {
+        b->failed = 1;
+        return;
+    }
     if (b->len + n > b->cap) {
         size_t new_cap = b->cap * 2;
         while (new_cap < b->len + n) new_cap *= 2;
@@ -190,7 +195,10 @@ static void walk_dir_win(const wchar_t *base, const wchar_t *rel, str_buf *out) 
     WIN32_FIND_DATAW ffd;
     HANDLE hFind = FindFirstFileW(pattern, &ffd);
     free(pattern);
-    if (hFind == INVALID_HANDLE_VALUE) return;
+    if (hFind == INVALID_HANDLE_VALUE) {
+        if (GetLastError() != ERROR_FILE_NOT_FOUND) out->failed = 1;
+        return;
+    }
     do {
         if (wcscmp(ffd.cFileName, L".") == 0 || wcscmp(ffd.cFileName, L"..") == 0) continue;
         // Skip reparse points (symlinks/junctions) to avoid cycles.
@@ -214,13 +222,13 @@ static void walk_dir_win(const wchar_t *base, const wchar_t *rel, str_buf *out) 
             if (utf8 == NULL) {
                 out->failed = 1;
             } else {
-                buf_append(out, utf8, strlen(utf8));
-                buf_append(out, "\n", 1);
+                buf_append(out, utf8, strlen(utf8) + 1);
                 free(utf8);
             }
         }
         free(child_rel);
-    } while (FindNextFileW(hFind, &ffd) && !out->failed);
+    } while (!out->failed && FindNextFileW(hFind, &ffd));
+    if (!out->failed && GetLastError() != ERROR_NO_MORE_FILES) out->failed = 1;
     FindClose(hFind);
 }
 
@@ -428,11 +436,17 @@ static void walk_dir_posix(const char *base, const char *rel, str_buf *out) {
     }
     DIR *dir = opendir(dir_path);
     if (dir == NULL) {
+        out->failed = 1;
         free(dir_path);
         return;
     }
-    struct dirent *entry;
-    while ((entry = readdir(dir)) != NULL && !out->failed) {
+    while (!out->failed) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) {
+            if (errno) out->failed = 1;
+            break;
+        }
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
         size_t name_len = strlen(entry->d_name);
         size_t full_cap = strlen(dir_path) + name_len + 2;
@@ -456,9 +470,10 @@ static void walk_dir_posix(const char *base, const char *rel, str_buf *out) {
             if (S_ISDIR(st.st_mode)) {
                 walk_dir_posix(base, child_rel, out);
             } else if (S_ISREG(st.st_mode) && has_png_ext_ascii(entry->d_name)) {
-                buf_append(out, child_rel, strlen(child_rel));
-                buf_append(out, "\n", 1);
+                buf_append(out, child_rel, strlen(child_rel) + 1);
             }
+        } else {
+            out->failed = 1;
         }
         free(full_path);
         free(child_rel);
