@@ -1,5 +1,6 @@
 """Download pinned PNGs, run comparisons, and independently verify RGBA and chunks."""
 import argparse
+from collections import Counter
 import hashlib
 import io
 import json
@@ -188,6 +189,8 @@ def obtain(sample, path, download):
     if sha(data) != sample["sha256"]:
         raise ValueError(f"SHA-256 mismatch for {path}")
     depth, color, interlace = data[24], data[25], data[28]
+    if (len(data), depth, color) != (sample["size"], sample["bit_depth"], sample["color_type"]):
+        raise ValueError(f"manifest mismatch for {path}")
     supported = (
         interlace == 0
         and (
@@ -238,6 +241,18 @@ def pillow_baseline(data):
         return data
 
 
+def check_result(data, result, report, version):
+    verify(data, result)
+    if (report["schema_version"] != version or
+            (report["input_bytes"], report["output_bytes"]) != (len(data), len(result))):
+        raise ValueError("report schema or sizes differ from measured output")
+    if report["status"] == "unchanged" and result == data:
+        return
+    if report["status"] == "optimized" and len(result) < len(data):
+        return
+    raise ValueError("optimizer decision disagrees with the output bytes")
+
+
 def run_sample(sample, args, work):
     source = args.work / "corpus" / sample["name"]
     data = obtain(sample, source, args.download)
@@ -264,14 +279,21 @@ def run_sample(sample, args, work):
         cmd = [args.optimizer, "--preset", args.preset, source, output]
         stdout, metrics = measure(cmd)
         result = output.read_bytes()
-        verify(data, result)
-        if len(result) > len(data):
-            raise ValueError("optimizer grew source")
+        decision = json.loads(stdout)
+        check_result(data, result, decision, 2)
         row.update(output_bytes=len(result), output_sha256=sha(result),
                    savings_vs_input=len(data) - len(result),
                    savings_vs_baseline=len(baseline) - len(result),
                    indexed=chunks(result)[0][1][9] == 3,
-                   optimizer=json.loads(stdout), **metrics)
+                   optimizer=decision, **metrics)
+        if args.previous and sample["v0_1_0_corpus"]:
+            previous = work / "previous.png"
+            previous.unlink(missing_ok=True)
+            stdout, metrics = measure([args.previous, source, previous])
+            prior = previous.read_bytes()
+            report = json.loads(stdout)
+            check_result(data, prior, report, 1)
+            row["previous"] = dict(bytes=len(prior), sha256=sha(prior), status=report["status"], **metrics)
     return row
 
 
@@ -287,10 +309,16 @@ def main():
     parser.add_argument("--baseline", type=Path, required=True, help="compiled MoonPNG JS adapter")
     parser.add_argument("--oxipng", type=Path, required=True)
     parser.add_argument("--optimizer", type=Path)
+    parser.add_argument("--previous", type=Path, help="native 0.1.0 CLI on the original 30 samples")
     parser.add_argument("--preset", choices=("fast", "default", "deep"), default="default")
     parser.add_argument("--report-name", type=str, default=None)
     args = parser.parse_args()
     samples = json.loads((HERE / "corpus.json").read_text(encoding="utf-8"))
+    if len({s["name"] for s in samples}) != len(samples) or len({s["sha256"] for s in samples}) != len(samples):
+        raise ValueError("duplicate corpus path or content")
+    if any(Path(s["name"]).name != s["name"] or not all(s.get(k) for k in
+           ("repo", "url", "revision", "license", "license_url", "selection_reason")) for s in samples):
+        raise ValueError("invalid corpus name or missing attribution")
     args.work.mkdir(exist_ok=True)
     (args.work / "corpus").mkdir(exist_ok=True)
     work = args.work / "scratch"
@@ -336,10 +364,20 @@ def main():
             100 * (flat["baseline_bytes"] - flat["output_bytes"]) / flat["baseline_bytes"], 4
         )
         report["total_optimizer_ms"] = round(sum(row["milliseconds"] for row in rows), 2)
-        report["status_distribution"] = {
-            "optimized": sum(row["optimizer"]["status"] == "optimized" for row in rows),
-            "unchanged": sum(row["optimizer"]["status"] == "unchanged" for row in rows),
-        }
+        statuses = Counter(row["optimizer"]["status"] for row in rows)
+        report["status_distribution"] = {k: statuses[k] for k in ("optimized", "unchanged", "skipped", "error")}
+        report["reason_distribution"] = dict(Counter(row["optimizer"]["reason"] for row in rows))
+        initial = [r for r in rows if r["v0_1_0_corpus"]]
+        icons = [r for r in initial if r["group"] == "flat/icon"]
+        report["v0_1_0_flat_totals"] = totals(icons)
+        if args.previous:
+            report["previous_comparable"] = {
+                "count": len(initial),
+                "previous_bytes": sum(r["previous"]["bytes"] for r in initial),
+                "previous_ms": round(sum(r["previous"]["milliseconds"] for r in initial), 2),
+                "optimizer_bytes": sum(r["output_bytes"] for r in initial),
+                "optimizer_ms": round(sum(r["milliseconds"] for r in initial), 2),
+            }
         report["oxipng_comparable"]["optimizer_bytes"] = sum(
             row["output_bytes"] for row in comparable_oxi
         )
@@ -352,6 +390,13 @@ def main():
     print(json.dumps({key: value for key, value in report.items() if key != "files"}, indent=2))
     if args.optimizer:
         assert len(rows) >= 100
+        assert len(by_repo) >= 3 and set(by_color) == {"0", "2", "3", "4", "6"}
+        assert any(r["compact_release_sample"] for r in rows)
+        assert len(initial) == 30 and len(icons) == 18
+        if args.preset == "default":
+            assert sum(r["savings_vs_baseline"] > 0 for r in initial) >= 6
+            assert v01_subset["output_bytes"] <= v01_subset["baseline_bytes"]
+            assert totals(icons)["output_bytes"] * 100 <= totals(icons)["baseline_bytes"] * 97
         assert report["better_than_baseline_count"] >= 12
         assert full["output_bytes"] <= full["baseline_bytes"]
 
