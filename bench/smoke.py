@@ -184,6 +184,27 @@ class Smoke(unittest.TestCase):
         verify(self.source.read_bytes(), out_fast.read_bytes())
         verify(self.source.read_bytes(), out_deep.read_bytes())
 
+    def batch(self, *flags, code=0):
+        result = subprocess.run([EXE, "--batch", *flags, self.root / "assets", self.root / "dist"],
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def test_batch_invalid_budget_precedes_all_io(self):
+        (self.root / "assets").mkdir()
+        for flag, value in [("--max-work", "-1"), ("--max-candidates", "257"),
+                            ("--max-candidates", "-1")]:
+            self.assertEqual(self.batch(flag, value, code=2)["reason"], "invalid_options")
+        self.assertFalse((self.root / "dist").exists())
+
+    def test_report_reflects_overrides_even_before_preset(self):
+        self.frame()
+        (self.root / "assets").mkdir()
+        args = ("--no-palette", "--max-candidates", "2", "--max-work", "9007199254740993", "--preset", "deep")
+        budget = {"max_candidates": 2, "max_work": "9007199254740993", "allow_palette": False}
+        self.assertEqual(self.invoke(*args)["budget"], budget)
+        self.assertEqual(self.batch(*args)["budget"], budget)
+
     def test_batch_directory_and_resume_after_partial_failure(self):
         in_dir = self.root / "assets"
         out_dir = self.root / "dist"

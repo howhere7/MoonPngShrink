@@ -172,7 +172,23 @@ fn parse_cli(args : Array[String]) -> CliConfig raise {
   if !batch && report_path is Some(_) {
     fail("--report is only supported with --batch")
   }
+  if options.max_candidates < 0 ||
+    options.max_candidates > 256 ||
+    options.max_work < 0L {
+    fail("expected --max-candidates in 0..256 and --max-work >= 0")
+  }
   { batch, preset, options, report_path, input: files[0], output: files[1], }
+}
+
+///|
+fn budget_json(options : @shrink.Options) -> Json {
+  Json::object(
+    Map([
+      ("max_candidates", @json.to_json(options.max_candidates)),
+      ("max_work", @json.to_json(options.max_work)),
+      ("allow_palette", @json.to_json(options.allow_palette)),
+    ]),
+  )
 }
 
 ///|
@@ -240,6 +256,7 @@ fn run_single(config : CliConfig) -> Unit {
       Map([
         ("schema_version", @json.to_json(report.schema_version)),
         ("preset", @json.to_json(config.preset)),
+        ("budget", budget_json(config.options)),
         ("status", @json.to_json(status_str(report.status))),
         ("reason", @json.to_json(reason_str(report.reason))),
         ("input_bytes", @json.to_json(report.input_bytes)),
@@ -448,6 +465,7 @@ fn run_batch(config : CliConfig) -> Unit {
       ("schema_version", @json.to_json(2)),
       ("mode", @json.to_json("batch")),
       ("preset", @json.to_json(config.preset)),
+      ("budget", budget_json(config.options)),
       ("input_dir", @json.to_json(config.input)),
       ("output_dir", @json.to_json(config.output)),
       ("total_files", @json.to_json(rel_paths.length())),
