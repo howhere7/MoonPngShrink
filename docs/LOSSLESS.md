@@ -22,6 +22,8 @@ MoonPngShrink 不通过删除色彩配置或文本块制造虚假压缩收益。
 - 文本与建议调色板：`tEXt`、`zTXt`、`iTXt`、`sPLT`
 - 未知且标记为 **safe-to-copy**（chunk type 第 4 字节为小写）的辅助块
 
+根据 [PNG 第三版 §11.3.2.3](https://www.w3.org/TR/png-3/#11iCCP)，灰度与灰度透明 PNG 使用灰度 ICC 配置，索引 PNG 需要 RGB 配置。含 `iCCP` 的灰度和灰度透明图片只尝试原表示重压缩，保留配置的原始字节。
+
 ## 3. 表示相关元数据块的映射与保守约束
 
 | 元数据块 | 源表示重压缩 (`Source`) | 非索引转索引 (`Indexed`) | 已有索引再优化 (`Indexed`) |

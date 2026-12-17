@@ -79,6 +79,9 @@ def verify(original, candidate):
         raise ValueError("straight RGBA pixels differ")
     src_depth, src_color = a[0][1][8], a[0][1][9]
     dst_depth, dst_color = b[0][1][8], b[0][1][9]
+    if ((src_color in (0, 4)) != (dst_color in (0, 4))
+            and any(tag == b"iCCP" for tag, _, _ in a)):
+        raise ValueError("ICC profile changed color family")
     src_plte = [x[1] for x in a if x[0] == b"PLTE"]
     dst_plte = [x[1] for x in b if x[0] == b"PLTE"]
     palette_rewrite = dst_color == 3 and (

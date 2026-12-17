@@ -172,6 +172,26 @@ test "valid/gray8 optimizes 256-shade gradient losslessly" {
 }
 
 ///|
+test "edge/gray ICC profiles cannot be copied to RGB palettes" {
+  let profile = b"Gray\x00\x00\x78\x9c\x03\x00\x00\x00\x00\x01"
+  let metadata = [(b"iCCP", profile)]
+  let gray = fixture_gray(64, 16, fn(x, _) { (x % 2).to_byte() }, metadata~)
+  let la = fixture_gray_alpha(64, 16, fn(_, _) { (17, 128) }, metadata~)
+  for input in [gray, la] {
+    let result = optimize_png(input, Options::default())
+    assert_true(
+      result.report.candidates.iter().all(fn(c) { c.representation == Source }),
+    )
+    let out = decode_png(result.bytes, Limits::default())
+    assert_eq(
+      find_chunk(out.before, b"iCCP").unwrap().payload.to_owned(),
+      profile,
+    )
+    assert_exact(input, result.bytes)
+  }
+}
+
+///|
 test "valid/gray8 with sBIT maps 1-byte sBIT to 3-byte indexed sBIT" {
   let input = fixture_gray(
     64,

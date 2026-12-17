@@ -70,6 +70,9 @@ fn permits_palette(image : Decoded) -> Bool {
   for chunk in image.before {
     match chunk.tag {
       b"PLTE" | b"bKGD" | b"hIST" | b"sPLT" => return false
+      // An indexed PNG requires an RGB profile. Keep the original gray profile.
+      b"iCCP" if image.header.color == 0 || image.header.color == 4 =>
+        return false
       b"sBIT" =>
         // Grayscale (color 0, 1-byte sBIT) maps to 3-byte RGB sBIT [s, s, s].
         // RGB (color 2, 3-byte sBIT) keeps its 3-byte sBIT.
