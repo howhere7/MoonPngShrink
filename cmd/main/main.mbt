@@ -15,6 +15,10 @@ extern "C" fn list_pngs(path : Bytes) -> Bytes = "shrink_list_pngs"
 extern "C" fn ensure_dir(path : Bytes) -> Int32 = "shrink_ensure_dir"
 
 ///|
+#borrow(path)
+extern "C" fn path_exists(path : Bytes) -> Int32 = "shrink_path_exists"
+
+///|
 #borrow(a, b)
 extern "C" fn is_same_or_nested(a : Bytes, b : Bytes) -> Int32 = "shrink_is_same_or_nested"
 
@@ -283,6 +287,26 @@ fn run_batch(config : CliConfig) -> Unit {
     die(5, "read_error", "cannot list PNG files in input directory")
     return
   }
+  if config.report_path is Some(path) {
+    if path_exists(path_bytes(path)) != 0 {
+      die(5, "output_exists", "report path already exists")
+      return
+    }
+    if path.is_empty() ||
+      path.has_suffix("/") ||
+      path.has_suffix("\\") ||
+      path.to_lower().has_suffix(".png") ||
+      is_same_or_nested(path_bytes(config.input), path_bytes(path)) != 0 {
+      die(
+        5, "invalid_report_path", "use a non-PNG report path outside the input tree",
+      )
+      return
+    }
+    if parent_dir(path) is Some(dir) && ensure_dir(path_bytes(dir)) != 0 {
+      die(5, "write_error", "cannot create report directory")
+      return
+    }
+  }
   if ensure_dir(path_bytes(config.output)) != 0 {
     die(5, "write_error", "cannot create output directory")
     return
@@ -482,9 +506,6 @@ fn run_batch(config : CliConfig) -> Unit {
     ]),
   ).stringify()
   if config.report_path is Some(rpath) {
-    if parent_dir(rpath) is Some(dir) {
-      ignore(ensure_dir(path_bytes(dir)))
-    }
     let bytes = @utf8.encode((summary + "\n")[:])
     match commit_output(path_bytes(rpath), bytes) {
       0 => ()

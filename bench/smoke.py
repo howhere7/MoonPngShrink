@@ -216,6 +216,34 @@ class Smoke(unittest.TestCase):
         self.assertEqual([r["path"] for r in report["files"]], [f"{nested.name}/{name}"])
         verify(self.source.read_bytes(), (self.root / "dist" / nested.name / name).read_bytes())
 
+    def test_report_conflict_fails_before_creating_outputs(self):
+        src = self.root / "assets"
+        src.mkdir()
+        Image.new("RGBA", (4, 4)).save(src / "icon.png")
+        old = self.root / "report.json"
+        old.write_bytes(b"previous report")
+        for path, reason in [(old, "output_exists"), (src / "report.json", "invalid_report_path"),
+                             (self.root / "dist" / "icon.png", "invalid_report_path")]:
+            self.assertEqual(self.batch("--report", path, code=5)["reason"], reason)
+            self.assertFalse((self.root / "dist" / "icon.png").exists())
+        self.assertEqual(old.read_bytes(), b"previous report")
+        self.assertFalse((src / "report.json").exists())
+
+    @unittest.skipIf(os.name == "nt", "POSIX directory links")
+    def test_batch_rejects_aliased_output_subdirectories(self):
+        src = self.root / "assets"
+        (src / "ui").mkdir(parents=True)
+        Image.new("RGBA", (4, 4)).save(src / "ui" / "icon.png")
+        dist = self.root / "dist"
+        dist.mkdir()
+        (dist / "ui").symlink_to(src, target_is_directory=True)
+        self.assertEqual(self.batch(code=1)["files"][0]["reason"], "write_error")
+        self.assertFalse((src / "icon.png").exists())
+        proc = subprocess.run([EXE, "--batch", src, self.root / "absent/../assets/new"],
+                              capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode, 5)
+        self.assertFalse((src / "new").exists())
+
     def test_batch_write_failure_then_retry(self):
         assets = self.root / "assets"
         dist = self.root / "dist"

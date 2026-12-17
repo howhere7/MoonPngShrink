@@ -255,6 +255,24 @@ MOONBIT_EXPORT moonbit_bytes_t shrink_list_pngs(moonbit_bytes_t path) {
     return res;
 }
 
+MOONBIT_EXPORT int32_t shrink_path_exists(moonbit_bytes_t path) {
+    wchar_t *wide = utf16_path((const char *)path);
+    if (!wide) return 1;
+    int result = GetFileAttributesW(wide) != INVALID_FILE_ATTRIBUTES;
+    free(wide);
+    return result;
+}
+
+static int ensure_component(wchar_t *dir) {
+    DWORD a = GetFileAttributesW(dir);
+    if (a == INVALID_FILE_ATTRIBUTES) {
+        if (!CreateDirectoryW(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return 1;
+        a = GetFileAttributesW(dir);
+    }
+    return a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY) ||
+           (a & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
 static int ensure_dir_wide(wchar_t *dir) {
     size_t len = wcslen(dir);
     if (len == 0) return 0;
@@ -264,34 +282,22 @@ static int ensure_dir_wide(wchar_t *dir) {
     while (len > 1 && dir[len - 1] == L'\\' && !(len == 3 && dir[1] == L':')) {
         dir[--len] = 0;
     }
-    DWORD attr = GetFileAttributesW(dir);
-    if (attr != INVALID_FILE_ATTRIBUTES) {
-        return (attr & FILE_ATTRIBUTE_DIRECTORY) ? 0 : 1;
+    size_t start = 0;
+    if (len > 2 && dir[0] == L'\\' && dir[1] == L'\\') {
+        wchar_t *share = wcschr(dir + 2, L'\\');
+        if (!share) return 1;
+        start = (size_t)(share - dir) + 1;
     }
-    for (size_t i = 0; i < len; ++i) {
+    for (size_t i = start; i < len; ++i) {
         if (dir[i] == L'\\') {
             if (i == 0 || (i == 2 && dir[1] == L':')) continue;
             dir[i] = 0;
-            DWORD a = GetFileAttributesW(dir);
-            if (a == INVALID_FILE_ATTRIBUTES) {
-                if (!CreateDirectoryW(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
-                    dir[i] = L'\\';
-                    return 1;
-                }
-            } else if (!(a & FILE_ATTRIBUTE_DIRECTORY)) {
-                dir[i] = L'\\';
-                return 1;
-            }
+            int failed = ensure_component(dir);
             dir[i] = L'\\';
+            if (failed) return 1;
         }
     }
-    if (!CreateDirectoryW(dir, NULL)) {
-        DWORD err = GetLastError();
-        if (err != ERROR_ALREADY_EXISTS) return 1;
-        DWORD a = GetFileAttributesW(dir);
-        if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) return 1;
-    }
-    return 0;
+    return ensure_component(dir);
 }
 
 MOONBIT_EXPORT int32_t shrink_ensure_dir(moonbit_bytes_t path) {
@@ -501,6 +507,20 @@ MOONBIT_EXPORT moonbit_bytes_t shrink_list_pngs(moonbit_bytes_t path) {
     return res;
 }
 
+MOONBIT_EXPORT int32_t shrink_path_exists(moonbit_bytes_t path) {
+    struct stat st;
+    return lstat((const char *)path, &st) == 0;
+}
+
+static int ensure_component(const char *dir) {
+    struct stat st;
+    if (lstat(dir, &st) != 0) {
+        if (errno != ENOENT || (mkdir(dir, 0755) != 0 && errno != EEXIST)) return 1;
+        if (lstat(dir, &st) != 0) return 1;
+    }
+    return !S_ISDIR(st.st_mode);
+}
+
 MOONBIT_EXPORT int32_t shrink_ensure_dir(moonbit_bytes_t path) {
     const char *src = (const char *)path;
     size_t len = strlen(src);
@@ -512,26 +532,14 @@ MOONBIT_EXPORT int32_t shrink_ensure_dir(moonbit_bytes_t path) {
     for (size_t i = 1; i < len; ++i) {
         if (copy[i] == '/') {
             copy[i] = 0;
-            struct stat st;
-            if (stat(copy, &st) != 0) {
-                if (mkdir(copy, 0755) != 0 && errno != EEXIST) {
-                    free(copy);
-                    return 1;
-                }
-            } else if (!S_ISDIR(st.st_mode)) {
+            if (ensure_component(copy)) {
                 free(copy);
                 return 1;
             }
             copy[i] = '/';
         }
     }
-    struct stat st;
-    if (stat(copy, &st) == 0) {
-        int ok = S_ISDIR(st.st_mode) ? 0 : 1;
-        free(copy);
-        return ok;
-    }
-    int res = (mkdir(copy, 0755) == 0 || errno == EEXIST) ? 0 : 1;
+    int res = ensure_component(copy);
     free(copy);
     return res;
 }
@@ -539,6 +547,8 @@ MOONBIT_EXPORT int32_t shrink_ensure_dir(moonbit_bytes_t path) {
 static char *normalize_posix_path(const char *path) {
     char *resolved = realpath(path, NULL);
     if (resolved != NULL) return resolved;
+    // Never append unresolved ".." components to a trusted prefix.
+    if (!*path || errno != ENOENT) return NULL;
     // Resolve nearest existing parent and append the remaining suffix.
     size_t len = strlen(path);
     char *copy = (char *)malloc(len + 1);
@@ -548,6 +558,10 @@ static char *normalize_posix_path(const char *path) {
     while (cut > copy) {
         while (cut > copy && *cut != '/') --cut;
         if (cut == copy) break;
+        if (cut[1] == '.' && cut[2] == '.' && (!cut[3] || cut[3] == '/')) {
+            free(copy);
+            return NULL;
+        }
         *cut = 0;
         char *parent = realpath(copy, NULL);
         *cut = '/';
@@ -565,6 +579,7 @@ static char *normalize_posix_path(const char *path) {
         }
         --cut;
     }
+    if (*copy == '/') return copy;
     char cwd[PATH_MAX];
     if (getcwd(cwd, sizeof(cwd)) == NULL) {
         free(copy);
