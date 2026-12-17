@@ -90,7 +90,10 @@ fn assemble(
         b"tRNS" => ()
         b"bKGD" =>
           match encoding.remapped_bkgd {
-            Some(data) => write_chunk(png, b"bKGD", data[:])
+            Some(data) =>
+              if emitted_palette {
+                write_chunk(png, b"bKGD", data[:])
+              }
             None => png.write_bytesview(chunk.raw)
           }
         b"hIST" =>
@@ -110,6 +113,9 @@ fn assemble(
       write_chunk(png, b"PLTE", encoding.palette[:])
       if encoding.alpha.length() != 0 {
         write_chunk(png, b"tRNS", encoding.alpha[:])
+      }
+      if encoding.remapped_bkgd is Some(data) {
+        write_chunk(png, b"bKGD", data[:])
       }
     }
   }
@@ -192,6 +198,14 @@ fn verify_rewritten_metadata(source : Decoded, output : Decoded) -> Bool {
         let out_rgba = output.palette_rgba(b.payload[0].to_int())
         if src_rgba != out_rgba {
           return false
+        }
+      } else if (source.header.color == 2 || source.header.color == 6) &&
+        output.header.color == 3 {
+        let pos = b.payload[0].to_int() * 3
+        for i in 0..<3 {
+          if output.palette[pos + i] != a.payload[2 * i + 1] {
+            return false
+          }
         }
       } else if a.payload != b.payload {
         return false

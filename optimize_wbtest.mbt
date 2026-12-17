@@ -130,12 +130,25 @@ test "edge/unknown unsafe forces byte-identical fallback" {
 ///|
 test "valid/source palette dependency locks representation" {
   let input = fixture_rgba(64, 16, fn(_, _, _) { 255 }, metadata=[
+    (b"PLTE", b"\xff\xff\xff"),
     (b"bKGD", b"\x00\xff\x00\xff\x00\xff"),
   ])
   let result = optimize_png(input, Options::default())
   assert_eq(result.report.status, Optimized)
   assert_false(
     result.report.candidates.iter().any(fn(c) { c.representation == Indexed }),
+  )
+  assert_exact(input, result.bytes)
+}
+
+///|
+test "edge/truecolor background cannot overflow the 256 entry palette" {
+  let input = fixture_rgba(256, 2, fn(x, _, _) { x.to_byte() }, metadata=[
+    (b"bKGD", b"\x00\x01\x00\x02\x00\x03"),
+  ])
+  let result = optimize_png(input, Options::default())
+  assert_true(
+    result.report.candidates.iter().all(fn(c) { c.representation == Source }),
   )
   assert_exact(input, result.bytes)
 }

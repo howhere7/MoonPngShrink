@@ -69,7 +69,9 @@ fn permits_palette(image : Decoded) -> Bool {
   }
   for chunk in image.before {
     match chunk.tag {
-      b"PLTE" | b"bKGD" | b"hIST" | b"sPLT" => return false
+      b"PLTE" | b"hIST" | b"sPLT" => return false
+      b"bKGD" if image.header.color == 0 || image.header.color == 4 =>
+        return false
       // An indexed PNG requires an RGB profile. Keep the original gray profile.
       b"iCCP" if image.header.color == 0 || image.header.color == 4 =>
         return false
@@ -285,7 +287,25 @@ fn collect_palette_stats(image : Decoded) -> PaletteStats? {
     }
     _ => None
   }
-  Some({ entries, bkgd_rgba: None, has_hist: false, remapped_sbit, })
+  let mut bkgd_rgba = None
+  if find_chunk(image.before, b"bKGD") is Some(bg) {
+    // A background is opaque even when the same RGB occurs with alpha.
+    if color != 2 && color != 6 {
+      return None
+    }
+    let rgba = (bg.payload[1].to_uint() << 24) |
+      (bg.payload[3].to_uint() << 16) |
+      (bg.payload[5].to_uint() << 8) |
+      255U
+    if !indices.contains(rgba) {
+      if entries.length() == 256 {
+        return None
+      }
+      entries.push({ rgba, encounter: entries.length(), freq: 0L, hist: 0, })
+    }
+    bkgd_rgba = Some(rgba)
+  }
+  Some({ entries, bkgd_rgba, has_hist: false, remapped_sbit, })
 }
 
 ///|

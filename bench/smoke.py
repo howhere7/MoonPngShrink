@@ -155,6 +155,23 @@ class Smoke(unittest.TestCase):
         self.assertEqual(chunks(out_idx.read_bytes())[0][1][8], 1)
         verify(self.source.read_bytes(), out_idx.read_bytes())
 
+    def test_truecolor_background_survives_palette_conversion(self):
+        # Pillow does not emit bKGD from PngInfo, so insert the chunk directly.
+        import struct
+        import zlib
+        self.frame()
+        data = self.source.read_bytes()
+        body = b"bKGD" + struct.pack(">HHH", 7, 42, 99)
+        raw = struct.pack(">I", 6) + body + struct.pack(">I", zlib.crc32(body))
+        self.source.write_bytes(data[:33] + raw + data[33:])
+        self.invoke()
+        result = self.output.read_bytes()
+        self.assertEqual(result[25], 3)
+        parts = {tag: payload for tag, payload, _ in chunks(result)}
+        i = parts[b"bKGD"][0]
+        self.assertEqual(parts[b"PLTE"][3*i:3*i+3], bytes([7, 42, 99]))
+        verify(self.source.read_bytes(), result)
+
     def test_presets_fast_and_deep(self):
         self.frame()
         out_fast = self.root / "fast.png"

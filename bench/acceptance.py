@@ -111,6 +111,10 @@ def verify(original, candidate):
             if src_color == 3 and dst_color == 3:
                 if palette_rgba(a, a_bkgd[0][0]) != palette_rgba(b, b_bkgd[0][0]):
                     raise ValueError("remapped indexed bKGD color differs")
+            elif src_color in (2, 6) and dst_color == 3:
+                if (len(b_bkgd[0]) != 1 or
+                        struct.unpack(">HHH", a_bkgd[0]) != palette_rgba(b, b_bkgd[0][0])[:3]):
+                    raise ValueError("truecolor background differs")
             elif a_bkgd[0] != b_bkgd[0]:
                 raise ValueError("bKGD differs")
         a_hist = [x[1] for x in a if x[0] == b"hIST"]
