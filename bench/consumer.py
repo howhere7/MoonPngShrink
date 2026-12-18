@@ -1,10 +1,13 @@
 """Build a clean external project against the unpacked local module archive across native, js, and wasm-gc."""
 import argparse
+import io
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 from zipfile import ZipFile
+
+from PIL import Image
 
 # Independently encoded 1x1 RGB PNG with a single opaque pixel.
 SOURCE = (
@@ -25,10 +28,16 @@ def main():
             forbidden = {"goal.md", "AGENTS.md", "copilot-setup-steps.yml", "项目申报书.md"}
             if any(Path(name).name in forbidden for name in names):
                 raise ValueError("local planning or AI configuration entered the package")
+            if not any(Path(name).name == "README.mbt.md" for name in names):
+                raise ValueError("Mooncakes README is missing")
+            if any(set(Path(name).parts) & {".acceptance", ".githooks", "bench", "examples"} for name in names):
+                raise ValueError("non-package files entered the archive")
             archive.extractall(dependency)
         manifests = list(dependency.rglob("moon.mod"))
         if len(manifests) != 1:
             raise ValueError("expected one module in the package archive")
+        if 'version = "1.0.0"' not in manifests[0].read_text(encoding="utf-8"):
+            raise ValueError("wrong package version")
         consumer = root / "consumer"
         consumer.mkdir()
         (root / "moon.work").write_text(
@@ -44,12 +53,22 @@ def main():
             'pkgtype(kind: "executable")\n', encoding="utf-8",
         )
         literal = "".join(f"\\x{value:02x}" for value in bytes.fromhex(SOURCE))
+        # Exercise actual compression as well as budget fallback in the clean consumer.
+        png = io.BytesIO()
+        Image.new("LA", (32, 8), (124, 51)).save(png, format="PNG", compress_level=0)
+        gray = "".join(f"\\x{value:02x}" for value in png.getvalue())
         (consumer / "main.mbt").write_text(f'''fn main raise {{
   let source = b"{literal}"
   let options = {{ ..@shrink.Options::fast(), max_candidates: 0 }}
   let result = @shrink.optimize_png(source, options)
   if result.bytes != source || result.report.reason != BudgetExhausted || result.report.schema_version != 2 {{
     fail("unexpected library result")
+  }}
+  let gray = b"{gray}"
+  let optimized = @shrink.optimize_png(gray, @shrink.Options::default())
+  if optimized.report.status != Optimized || optimized.bytes.length() >= gray.length() ||
+    !(optimized.report.chosen is Some({{ verified: true, .. }})) {{
+    fail("consumer did not get a verified, smaller PNG")
   }}
   println("clean consumer OK")
 }}
