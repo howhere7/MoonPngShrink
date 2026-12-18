@@ -55,12 +55,29 @@ pub fn shrink_png(
 
 提供三套预设预算：`Options::fast()`、`Options::default()` 与 `Options::deep()`，调用方也可自定义 `max_candidates`、`max_work`、`levels`、`allow_palette` 与 `palette_orders`（`AlphaFrequency`、`Luminance`、`Encounter`）。
 
-## 文档与验收证据
+## 复跑真实资源构建
+
+在 Linux 上准备 MoonBit、Node.js 22、Python 3.12 及 C 工具链。以下命令下载固定版本的素材与对照工具，比较完整文件大小，再按 SuperTux 的资源路径构建三个发布目录。重复构建时请为 `--work` 选择新目录，避免覆盖已有文件。
+
+```sh
+python -m pip install -r bench/requirements.txt
+bash bench/references.sh
+for preset in fast default deep; do
+  python examples/asset_pipeline/build.py \
+    --optimizer _build/native/release/build/cmd/main/main.exe \
+    --corpus .acceptance/corpus --preset "$preset" --work ".acceptance/build-$preset"
+done
+python bench/check_builds.py .acceptance
+```
+
+在 `dist_optimized/manifest.json` 可查每个文件的原始路径、来源、输入与输出 SHA-256、字节数及决策。`comparison.json` 比较直接复制与优化构建的时间和 PNG 总大小，计时不含下载及独立复核。GitHub Actions 的 `png-corpus-results` 提供逐文件对照结果、三档报告及工具链信息。
+
+## 文档与基准
 
 - [docs/SUPPORT.md](docs/SUPPORT.md) — 1.0.0 输入/输出支持矩阵与明确不支持范围
 - [docs/LOSSLESS.md](docs/LOSSLESS.md) — 直通道 RGBA 像素语义、透明像素 RGB 保留与元数据/索引重映射契约
 - [docs/REPORT.md](docs/REPORT.md) — `schema_version: 2` 单文件与批量报告字段、状态码和预设预算说明
-- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — 100 张冻结真实语料、基线与 Oxipng 对照、0.1.0/1.0.0 及三档预设实测数据
+- [原始 100 张](bench/corpus.json)和[新增 145 张](bench/release-assets.json)分别冻结。[早期基准](docs/BENCHMARKS.md)记录扩充前的版本。当前结果见 `.acceptance/effect.json`，其中 `cohorts` 将应用素材与 Pillow 测试图分开统计。
 
 ## 许可证
 

@@ -4,6 +4,14 @@ Bounded, lossless optimization for static, non-interlaced PNGs (8-bit grayscale,
 
 ## Quick start
 
+Install with `moon add howhere7/moonpngshrink@1.0.0` and import the package in `moon.pkg`.
+
+```text
+import {
+  "howhere7/moonpngshrink",
+}
+```
+
 ```moonbit nocheck
 ///|
 pub fn shrink_default(
@@ -33,6 +41,10 @@ pub fn shrink_deep(
 - **Exact palette & indexed re-optimization**: Converts low-color images (≤ 256 straight RGBA tuples, preserving hidden RGB under zero alpha) to 1/2/4/8-bit indexed PNGs, and re-optimizes existing indexed PNGs by removing unused entries, deduplicating identical RGBA entries, shrinking bit depth, trimming trailing opaque `tRNS` bytes, and safely remapping `bKGD` / `hIST`.
 - **Deterministic presets & reports**: `Options::fast()`, `Options::default()`, and `Options::deep()` control candidate counts, work units, DEFLATE levels, and palette orderings (`AlphaFrequency`, `Luminance`, `Encounter`). Every accepted candidate is strictly smaller and re-decoded to verify straight RGBA pixels and preserved metadata.
 - **Native CLI**: Supports both single-file mode and `--batch INPUT_DIR OUTPUT_DIR` directory mode with atomic publishing, conflict protection, and `schema_version: 2` JSON reports.
+
+## Upgrading from 0.1.0
+
+Use a preset and override individual fields to inherit the new `palette_orders` defaults. Report schema 2 records the selected palette order. An unchanged result contains the original bytes. Check `report.search_incomplete` separately from `report.status` because a verified smaller result can be returned even if the search ended early.
 
 ## License
 
