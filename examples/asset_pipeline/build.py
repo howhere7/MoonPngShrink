@@ -11,9 +11,34 @@ from pathlib import Path
 import random
 import shutil
 import subprocess
+import sys
 import time
 
 from PIL import Image, PngImagePlugin
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "bench"))
+from acceptance import check_result, obtain
+
+
+def stage_supertux(cache: Path, src: Path) -> dict:
+    """Recreate the game's directory structure from pinned upstream assets."""
+    samples = json.loads((ROOT / "bench/corpus.json").read_text(encoding="utf-8"))
+    sources = {}
+    for sample in samples:
+        if sample["repo"] != "SuperTux/supertux":
+            continue
+        rel = Path(sample["path"])
+        if rel.is_absolute() or ".." in rel.parts or rel.as_posix() in sources:
+            raise ValueError(f"unsafe or duplicate asset path: {rel}")
+        data = obtain(sample, cache / sample["name"], False)
+        target = src / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        sources[rel.as_posix()] = {k: sample[k] for k in ("url", "license_url", "sha256")}
+    if not sources:
+        raise ValueError("no SuperTux assets in corpus")
+    return sources
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -72,8 +97,6 @@ def generate_source_assets(src_dir: Path) -> None:
 
 
 def build_raw(src_dir: Path, dist_dir: Path) -> dict:
-    if dist_dir.exists():
-        shutil.rmtree(dist_dir)
     t0 = time.perf_counter()
     shutil.copytree(src_dir, dist_dir)
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
@@ -87,9 +110,7 @@ def build_raw(src_dir: Path, dist_dir: Path) -> dict:
     }
 
 
-def build_optimized(src_dir: Path, dist_dir: Path, exe: Path, preset: str) -> dict:
-    if dist_dir.exists():
-        shutil.rmtree(dist_dir)
+def build_optimized(src_dir: Path, dist_dir: Path, exe: Path, preset: str, sources: dict) -> dict:
     report_path = dist_dir / "shrink-report.json"
     t0 = time.perf_counter()
     proc = subprocess.run(
@@ -102,13 +123,24 @@ def build_optimized(src_dir: Path, dist_dir: Path, exe: Path, preset: str) -> di
     if proc.returncode != 0:
         raise RuntimeError(f"batch optimize failed (exit {proc.returncode}): {proc.stdout.decode(errors='replace')}")
     batch_report = json.loads(report_path.read_text(encoding="utf-8"))
+    if batch_report != json.loads(proc.stdout):
+        raise ValueError("stdout and published report differ")
+    expected = sorted(p.relative_to(src_dir).as_posix() for p in src_dir.rglob("*.png"))
+    actual = sorted(p.relative_to(dist_dir).as_posix() for p in dist_dir.rglob("*.png"))
+    if (actual != expected or [item["path"] for item in batch_report["files"]] != expected
+            or batch_report["total_files"] != len(expected)):
+        raise ValueError("source, output and ordered batch manifest paths differ")
     manifest_files = []
     for item in batch_report["files"]:
         rel = item["path"]
         out_data = (dist_dir / rel).read_bytes()
         in_data = (src_dir / rel).read_bytes()
+        check_result(in_data, out_data, {"schema_version": batch_report["schema_version"], **item}, 2)
+        if sources and sources[rel]["sha256"] != sha256_bytes(in_data):
+            raise ValueError(f"input changed during build: {rel}")
         manifest_files.append({
             "path": rel,
+            "source": sources.get(rel),
             "status": item["status"],
             "reason": item["reason"],
             "input_bytes": len(in_data),
@@ -117,6 +149,9 @@ def build_optimized(src_dir: Path, dist_dir: Path, exe: Path, preset: str) -> di
             "input_sha256": sha256_bytes(in_data),
             "output_sha256": sha256_bytes(out_data),
         })
+    for key in ("input_bytes", "output_bytes", "saved_bytes"):
+        if sum(f[key] for f in manifest_files) != batch_report["total_" + key]:
+            raise ValueError(f"batch total differs from files: {key}")
     manifest = {
         "schema_version": 2,
         "preset": preset,
@@ -135,19 +170,34 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--optimizer", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--corpus", type=Path, help="use the frozen SuperTux assets from this cache")
     parser.add_argument("--preset", choices=("fast", "default", "deep"), default="default")
     args = parser.parse_args()
 
     src_dir = args.work / "src_assets"
     dist_raw = args.work / "dist_raw"
     dist_opt = args.work / "dist_optimized"
-    if src_dir.exists():
-        shutil.rmtree(src_dir)
-    generate_source_assets(src_dir)
+    # Always build in fresh directories. A rerun must never delete user files.
+    args.work.mkdir(parents=True, exist_ok=True)
+    if any(p.exists() or p.is_symlink() for p in (src_dir, dist_raw, dist_opt, args.work / "comparison.json")):
+        parser.error("build outputs exist, select a fresh --work directory")
+    src_dir.mkdir()
+    if args.corpus:
+        sources = stage_supertux(args.corpus, src_dir)
+    else:
+        generate_source_assets(src_dir)
+        sources = {}
 
     raw_summary = build_raw(src_dir, dist_raw)
-    opt_manifest = build_optimized(src_dir, dist_opt, args.optimizer.resolve(), args.preset)
+    opt_manifest = build_optimized(src_dir, dist_opt, args.optimizer.resolve(), args.preset, sources)
+    if (raw_summary["total_bytes"] != opt_manifest["total_input_bytes"]
+            or raw_summary["total_files"] != opt_manifest["total_files"]):
+        raise ValueError("baseline copy differs from optimizer inputs")
+    for item in opt_manifest["files"]:
+        if sha256_bytes((dist_raw / item["path"]).read_bytes()) != item["input_sha256"]:
+            raise ValueError(f"raw copy differs: {item['path']}")
     comparison = {
+        "source": "SuperTux/supertux" if sources else "generated",
         "raw_build": raw_summary,
         "optimized_build": {
             "preset": opt_manifest["preset"],
@@ -160,8 +210,9 @@ def main() -> None:
             ),
             "elapsed_ms": opt_manifest["elapsed_ms"],
         },
-        "manifest_path": str((dist_opt / "manifest.json").resolve()),
+        "manifest_path": "dist_optimized/manifest.json",
     }
+    (args.work / "comparison.json").write_text(json.dumps(comparison, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(comparison, indent=2))
 
 
