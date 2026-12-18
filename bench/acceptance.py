@@ -85,8 +85,12 @@ def verify(original, candidate):
         raise ValueError("ICC profile changed color family")
     src_plte = [x[1] for x in a if x[0] == b"PLTE"]
     dst_plte = [x[1] for x in b if x[0] == b"PLTE"]
+    # A mask can have identical RGB for every entry. Reordering its entries
+    # then changes only tRNS and the indices, leaving PLTE byte-identical.
+    src_trns = [x[1] for x in a if x[0] == b"tRNS"]
+    dst_trns = [x[1] for x in b if x[0] == b"tRNS"]
     palette_rewrite = dst_color == 3 and (
-        src_color != 3 or src_depth != dst_depth or src_plte != dst_plte
+        src_color != 3 or src_depth != dst_depth or src_plte != dst_plte or src_trns != dst_trns
     )
     if metadata(a, palette_rewrite) != metadata(b, palette_rewrite):
         raise ValueError("preserved chunk data or placement differs")
@@ -137,7 +141,7 @@ def verify(original, candidate):
         # With the source representation intact, PLTE and tRNS must remain byte-for-byte.
         if src_plte != dst_plte:
             raise ValueError("source palette chunk differs")
-        if [x[1] for x in a if x[0] == b"tRNS"] != [x[1] for x in b if x[0] == b"tRNS"]:
+        if src_trns != dst_trns:
             raise ValueError("source transparency chunk differs")
 
 

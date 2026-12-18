@@ -156,6 +156,20 @@ class Smoke(unittest.TestCase):
         self.assertEqual(chunks(out_idx.read_bytes())[0][1][8], 1)
         verify(self.source.read_bytes(), out_idx.read_bytes())
 
+    def test_indexed_mask_with_reordered_alpha_only(self):
+        def mask(indices, alpha):
+            image = Image.new("P", (4, 1))
+            image.putpalette([21, 43, 65] * 2)
+            image.putdata(indices)
+            out = io.BytesIO()
+            image.save(out, format="PNG", bits=1, transparency=alpha)
+            return out.getvalue()
+
+        src = mask([0, 0, 1, 1], b"\x00\x80")
+        verify(src, mask([1, 1, 0, 0], b"\x80\x00"))
+        with self.assertRaisesRegex(ValueError, "straight RGBA"):
+            verify(src, mask([0, 0, 1, 1], b"\x80\x00"))
+
     def test_truecolor_background_survives_palette_conversion(self):
         # Pillow does not emit bKGD from PngInfo, so insert the chunk directly.
         import struct
