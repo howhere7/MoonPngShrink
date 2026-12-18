@@ -187,8 +187,18 @@ def measure(command):
 
 def obtain(sample, path, download):
     if not path.exists() and download:
-        with urlopen(sample["url"], timeout=60) as response:
-            path.write_bytes(response.read())
+        for attempt in range(4):
+            try:
+                with urlopen(sample["url"], timeout=60) as response:
+                    data = response.read(sample["size"] + 1)
+                if sha(data) != sample["sha256"]:
+                    raise ValueError(f"download hash mismatch for {path}")
+                path.write_bytes(data)
+                break
+            except OSError:
+                if attempt == 3:
+                    raise
+                time.sleep(2 ** attempt)
     data = path.read_bytes()
     if sha(data) != sample["sha256"]:
         raise ValueError(f"SHA-256 mismatch for {path}")
@@ -213,9 +223,9 @@ def default_baseline(data, work, baseline):
     # fall back to Pillow's default single-pass re-encoding under the same rules.
     if data[25] not in (2, 6):
         t0 = time.perf_counter()
-        candidate = pillow_baseline(data)
+        candidate, metrics = pillow_baseline(data)
         ms = round(1000 * (time.perf_counter() - t0), 2)
-        return candidate, {"milliseconds": ms, "engine": "pillow-default"}
+        return candidate, {"milliseconds": ms, "engine": "pillow-default", **metrics}
     raw, encoded = work / "pixels.raw", work / "moonpng.png"
     with Image.open(io.BytesIO(data)) as image:
         width, height = image.size
@@ -240,9 +250,11 @@ def pillow_baseline(data):
     try:
         candidate = transplant(data, encoded.getvalue())
         verify(data, candidate)
-        return min((data, candidate), key=len)
-    except ValueError:
-        return data
+        if len(candidate) < len(data):
+            return candidate, {"default_bytes": len(candidate)}
+        return data, {"default_bytes": len(candidate), "fallback": "original no larger"}
+    except ValueError as error:
+        return data, {"fallback": str(error)}
 
 
 def check_result(data, result, report, version):
@@ -261,7 +273,7 @@ def run_sample(sample, args, work):
     source = args.work / "corpus" / sample["name"]
     data = obtain(sample, source, args.download)
     baseline, baseline_metrics = default_baseline(data, work, args.baseline)
-    pillow = pillow_baseline(data)
+    pillow = baseline if baseline_metrics["engine"] == "pillow-default" else pillow_baseline(data)[0]
     output_dir = args.work / "outputs"
     output_dir.mkdir(exist_ok=True)
     oxi = output_dir / ("oxi-" + sample["name"])
@@ -306,6 +318,34 @@ def totals(rows):
     return {field: sum(row[field] for row in rows) for field in fields if rows and field in rows[0]}
 
 
+def cohort(rows):
+    flat = [r for r in rows if r["group"] == "flat/icon"]
+    summary = {"count": len(rows), "totals": totals(rows),
+               "flat_count": len(flat), "flat_totals": totals(flat)}
+    if "output_bytes" in summary["totals"]:
+        summary["beating_baseline"] = sum(r["savings_vs_baseline"] > 0 for r in rows)
+        summary["statuses"] = dict(Counter(r["optimizer"]["status"] for r in rows))
+        f = summary["flat_totals"]
+        if flat:
+            summary["flat_savings_percent"] = round(
+                100 * (f["baseline_bytes"] - f["output_bytes"]) / f["baseline_bytes"], 4)
+    return summary
+
+
+def validate_default(report):
+    original = report["cohorts"]["original_100"]
+    released = report["cohorts"]["application_assets"]
+    if original["count"] != 100 or original["flat_count"] != 62:
+        raise ValueError("original cohort changed")
+    for group in (original, released):
+        if (group["count"] < 100 or group["beating_baseline"] < 12
+                or group["totals"]["output_bytes"] > group["totals"]["baseline_bytes"]):
+            raise ValueError("cohort size or compression regression")
+    for flat in (report["flat_icon_totals"], released["flat_totals"], report["v0_1_0_flat_totals"]):
+        if flat["output_bytes"] * 100 > flat["baseline_bytes"] * 97:
+            raise ValueError("flat/icon savings below 3%")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, default=Path(".acceptance"))
@@ -317,7 +357,9 @@ def main():
     parser.add_argument("--preset", choices=("fast", "default", "deep"), default="default")
     parser.add_argument("--report-name", type=str, default=None)
     args = parser.parse_args()
-    samples = json.loads((HERE / "corpus.json").read_text(encoding="utf-8"))
+    original = json.loads((HERE / "corpus.json").read_text(encoding="utf-8"))
+    extra = json.loads((HERE / "release-assets.json").read_text(encoding="utf-8"))
+    samples = original + extra
     if len({s["name"] for s in samples}) != len(samples) or len({s["sha256"] for s in samples}) != len(samples):
         raise ValueError("duplicate corpus path or content")
     if any(Path(s["name"]).name != s["name"] or not all(s.get(k) for k in
@@ -351,6 +393,12 @@ def main():
     }
     report = {
         "preset": args.preset,
+        "cohorts": {
+            "original_100": cohort(rows[:len(original)]),
+            "additional_assets": cohort(rows[len(original):]),
+            "application_assets": cohort([r for r in rows if r["repo"] != "python-pillow/Pillow"]),
+            "pillow_fixtures": cohort([r for r in rows if r["repo"] == "python-pillow/Pillow"]),
+        },
         "sample_count": len(rows),
         "pillow_version": PIL.__version__,
         "zlib_version": zlib.ZLIB_RUNTIME_VERSION,
@@ -393,14 +441,18 @@ def main():
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({key: value for key, value in report.items() if key != "files"}, indent=2))
     if args.optimizer:
-        assert len(rows) >= 100
+        assert len(rows) == 245
         assert len(by_repo) >= 3 and set(by_color) == {"0", "2", "3", "4", "6"}
         assert any(r["compact_release_sample"] for r in rows)
         assert len(initial) == 30 and len(icons) == 18
         if args.preset == "default":
+            validate_default(report)
+            real = [r for r in rows if r["repo"] != "python-pillow/Pillow"]
+            assert len({r["repo"] for r in real}) >= 3
+            assert {r["color_type"] for r in real} == {0, 2, 3, 4, 6}
+            assert {r["bit_depth"] for r in real if r["color_type"] == 3} == {1, 2, 4, 8}
             assert sum(r["savings_vs_baseline"] > 0 for r in initial) >= 6
             assert v01_subset["output_bytes"] <= v01_subset["baseline_bytes"]
-            assert totals(icons)["output_bytes"] * 100 <= totals(icons)["baseline_bytes"] * 97
         assert report["better_than_baseline_count"] >= 12
         assert full["output_bytes"] <= full["baseline_bytes"]
 
