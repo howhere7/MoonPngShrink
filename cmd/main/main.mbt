@@ -324,7 +324,8 @@ fn run_batch(config : CliConfig) -> Unit {
       rel_paths.push(s)
     }
   }
-  rel_paths.sort()
+  // Default String ordering is length-first. Manifests use lexical paths.
+  rel_paths.sort_by(String::lexical_compare)
   let entries : Array[Json] = []
   let mut optimized_count = 0
   let mut unchanged_count = 0

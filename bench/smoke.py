@@ -206,6 +206,13 @@ class Smoke(unittest.TestCase):
         self.assertEqual(self.invoke(*args)["budget"], budget)
         self.assertEqual(self.batch(*args)["budget"], budget)
 
+    def test_batch_sorts_paths_lexically_across_lengths(self):
+        src = self.root / "assets"
+        src.mkdir()
+        for name in ("z.png", "alpha.png", "abc.png"):
+            Image.new("L", (2, 2)).save(src / name)
+        self.assertEqual([f["path"] for f in self.batch()["files"]], ["abc.png", "alpha.png", "z.png"])
+
     def test_batch_paths_roundtrip_without_splitting_or_truncation(self):
         nested = self.root / "assets" / "images-🎨"
         nested.mkdir(parents=True)
