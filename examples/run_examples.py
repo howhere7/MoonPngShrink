@@ -1,4 +1,4 @@
-"""Run and verify all 10 end-to-end MoonPngShrink 1.0.0 examples."""
+"""Run and verify all 10 end-to-end MoonPngShrink examples."""
 import argparse
 import json
 from pathlib import Path

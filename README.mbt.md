@@ -4,7 +4,7 @@ Bounded, lossless optimization for static, non-interlaced PNGs (8-bit grayscale,
 
 ## Quick start
 
-Install with `moon add howhere7/moonpngshrink@1.0.0` and import the package in `moon.pkg`.
+Install with `moon add howhere7/moonpngshrink@0.2.0` and import the package in `moon.pkg`.
 
 ```text
 import {
@@ -35,7 +35,7 @@ pub fn shrink_deep(
 }
 ```
 
-## Capabilities in 1.0.0
+## Capabilities in 0.2.0
 
 - **Bounded decoding**: Validates IHDR, chunk lengths, CRCs, chunk order, and resource limits (`64 MiB` input, `12 Mi` pixels, `64 MiB` inflated scanlines, `4,096` chunks by default).
 - **Exact palette & indexed re-optimization**: Converts low-color images (≤ 256 straight RGBA tuples, preserving hidden RGB under zero alpha) to 1/2/4/8-bit indexed PNGs, and re-optimizes existing indexed PNGs by removing unused entries, deduplicating identical RGBA entries, shrinking bit depth, trimming trailing opaque `tRNS` bytes, and safely remapping `bKGD` / `hIST`.

@@ -38,14 +38,14 @@ jobs:
           moon test --target wasm-gc
           moon info --target native
           git diff --exit-code -- pkg.generated.mbti cmd/main/pkg.generated.mbti
-      - name: Verify native CLI, 10 examples, and local 1.0.0 package consumption
+      - name: Verify native CLI, 10 examples, and local package consumption
         run: |
           python -m pip install -r bench/requirements.txt
           moon build --target native --release cmd/main
           python bench/smoke.py _build/native/release/build/cmd/main/main.exe
           python examples/run_examples.py _build/native/release/build/cmd/main/main.exe
           moon package
-          python bench/consumer.py _build/publish/howhere7-moonpngshrink-1.0.0.zip
+          python bench/consumer.py
 
   corpus:
     runs-on: ubuntu-latest

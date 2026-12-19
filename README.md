@@ -43,7 +43,11 @@ moon run cmd/main --release -- --batch --preset default --report dist/report.jso
 
 ## 库接口
 
-引入 `howhere7/moonpngshrink`（支持 `native`、`js` 和 `wasm-gc` 三个后端，无第三方 Mooncakes 运行时依赖）：
+核心库支持 `native`、`js` 和 `wasm-gc`，无第三方 Mooncakes 运行时依赖。在消费项目中安装后，将 `"howhere7/moonpngshrink"` 加入 `moon.pkg` 的 `import` 块。
+
+```sh
+moon add howhere7/moonpngshrink@0.2.0
+```
 
 ```moonbit
 pub fn shrink_png(
@@ -74,10 +78,10 @@ python bench/check_builds.py .acceptance
 
 ## 文档与基准
 
-- [docs/SUPPORT.md](docs/SUPPORT.md) — 1.0.0 输入/输出支持矩阵与明确不支持范围
+- [docs/SUPPORT.md](docs/SUPPORT.md) — 0.2.0 输入/输出支持矩阵与明确不支持范围
 - [docs/LOSSLESS.md](docs/LOSSLESS.md) — 直通道 RGBA 像素语义、透明像素 RGB 保留与元数据/索引重映射契约
 - [docs/REPORT.md](docs/REPORT.md) — `schema_version: 2` 单文件与批量报告字段、状态码和预设预算说明
-- [原始 100 张](bench/corpus.json)和[新增 145 张](bench/release-assets.json)分别冻结。[早期基准](docs/BENCHMARKS.md)记录扩充前的版本。当前结果见 `.acceptance/effect.json`，其中 `cohorts` 将应用素材与 Pillow 测试图分开统计。
+- [原始 100 张](bench/corpus.json)和[新增 145 张](bench/release-assets.json)分别冻结。[早期基准](docs/BENCHMARKS.md)沿用当时的内部版本号。复跑当前版本后可在 `.acceptance/effect.json` 的 `cohorts` 中分别查看应用素材和 Pillow 测试图的统计结果。
 
 ## 许可证
 

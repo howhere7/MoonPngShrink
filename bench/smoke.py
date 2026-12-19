@@ -120,7 +120,7 @@ class Smoke(unittest.TestCase):
         self.assertEqual(list(self.root.glob(".moonpngshrink-*")), [])
 
     def test_png_beyond_supported_scope_is_reported(self):
-        # 16-bit grayscale is outside 1.0.0 scope (only 8-bit grayscale/LA/RGB/RGBA and 1/2/4/8-bit indexed).
+        # Grayscale inputs must use 8-bit samples.
         Image.new("I;16", (2, 2)).save(self.source)
         self.assertEqual(self.invoke(code=4)["reason"], "unsupported_png")
         self.assertFalse(self.output.exists())

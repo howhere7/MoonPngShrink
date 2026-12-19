@@ -20,7 +20,7 @@ pub fn Limits::default() -> Limits {
 }
 
 ///|
-/// A malformed input, a valid feature outside 0.1.0, or an input limit.
+/// A malformed input, an unsupported PNG feature, an input limit, or invalid options.
 #derive(Eq, Debug)
 pub(all) suberror PngError {
   InvalidPng(String)

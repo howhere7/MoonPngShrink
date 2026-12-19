@@ -4,5 +4,6 @@
 /bench/
 /examples/
 /README.md
+/docs/BENCHMARKS.md
 /.acceptance/
 /.githooks/

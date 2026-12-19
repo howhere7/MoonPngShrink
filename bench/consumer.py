@@ -3,6 +3,7 @@ import argparse
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from zipfile import ZipFile
@@ -16,10 +17,21 @@ SOURCE = (
 )
 
 
+def module_version(manifest):
+    match = re.search(r'^version\s*=\s*"([^"]+)"', manifest.read_text(encoding="utf-8"), re.MULTILINE)
+    if not match:
+        raise ValueError(f"missing version in {manifest}")
+    return match.group(1)
+
+
 def main():
+    project = Path(__file__).resolve().parents[1]
+    version = module_version(project / "moon.mod")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path)
+    parser.add_argument("archive", nargs="?", type=Path,
+                        default=project / "_build" / "publish" / f"howhere7-moonpngshrink-{version}.zip")
     args = parser.parse_args()
+    print(f"Checking {args.archive.name} against howhere7/moonpngshrink@{version}", flush=True)
     with tempfile.TemporaryDirectory(prefix="moonpngshrink-consumer-") as temp:
         root = Path(temp)
         dependency = root / "vendor"
@@ -36,8 +48,11 @@ def main():
         manifests = list(dependency.rglob("moon.mod"))
         if len(manifests) != 1:
             raise ValueError("expected one module in the package archive")
-        if 'version = "1.0.0"' not in manifests[0].read_text(encoding="utf-8"):
-            raise ValueError("wrong package version")
+        if module_version(manifests[0]) != version:
+            raise ValueError(f"wrong package version, expected {version}")
+        readme = (manifests[0].parent / "README.mbt.md").read_text(encoding="utf-8")
+        if f"moon add howhere7/moonpngshrink@{version}" not in readme:
+            raise ValueError("Mooncakes install example does not match the package version")
         consumer = root / "consumer"
         consumer.mkdir()
         (root / "moon.work").write_text(
@@ -46,7 +61,7 @@ def main():
         )
         (consumer / "moon.mod").write_text(
             'name = "local/consumer"\nversion = "0.0.1"\n'
-            'import { "howhere7/moonpngshrink@1.0.0" }\n', encoding="utf-8",
+            f'import {{ "howhere7/moonpngshrink@{version}" }}\n', encoding="utf-8",
         )
         (consumer / "moon.pkg").write_text(
             'import {\n  "howhere7/moonpngshrink" @shrink,\n}\n'
