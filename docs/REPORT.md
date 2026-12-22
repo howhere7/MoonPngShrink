@@ -1,6 +1,6 @@
 # 报告格式、状态码与预算说明
 
-MoonPngShrink `0.2.0` 使用 **`schema_version: 2`** 的确定性 JSON 报告。所有字段在相同输入与配置下完全确定（`elapsed_ms` 为实测耗时）。
+MoonPngShrink `0.2.1` 使用 **`schema_version: 2`** 的确定性 JSON 报告。所有字段在相同输入与配置下完全确定（`elapsed_ms` 为实测耗时）。
 
 ## 1. 预设策略与预算区间
 
@@ -41,7 +41,7 @@ CLI 的 `budget` 记录实际使用的上限。`max_work`、`work_used` 和 `ela
 
 ### 字段说明
 
-- `schema_version`：报告格式版本，0.2.0 为 `2`（相对 0.1.0 的 `1` 新增 `preset`、`Candidate.palette_order` 以及批量模式报告）。
+- `schema_version`：报告格式版本，0.2.1 为 `2`（相对 0.1.0 的 `1` 新增 `preset`、`Candidate.palette_order` 以及批量模式报告）。
 - `status`：`"optimized"`（产出严格更小的合法 PNG）、`"unchanged"`（返回原字节）或 `"error"`（输入/参数/IO 错误）。
 - `reason`：
   - `"smaller"`：选中严格更小且通过复核的候选。
@@ -58,7 +58,7 @@ CLI 的 `budget` 记录实际使用的上限。`max_work`、`work_used` 和 `ela
 | `0` | 成功（`optimized` 或 `unchanged`，具体见 `status`、`reason`、`search_incomplete`） |
 | `2` | 命令行参数或 `Options` 配置非法 |
 | `3` | 输入 PNG 损坏或不符合规范 |
-| `4` | 超出 0.2.0 支持范围（如 APNG、Adam7、16-bit）或触发资源上限 |
+| `4` | 超出 0.2.1 支持范围（如 APNG、Adam7、16-bit）或触发资源上限 |
 | `5` | 文件读取失败、输出路径已存在或原子写入失败 |
 
 ## 3. 批量目录模式 JSON 报告
